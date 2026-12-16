@@ -1,0 +1,46 @@
+{
+  "name": "agent-sentinel",
+  "version": "1.0.0",
+  "description": "Offline security scanner for AI agent files: MCP configs, Claude Code hooks and permissions, skills, CLAUDE.md/AGENTS.md and Cursor rules. SARIF output and a GitHub Action.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "agent-sentinel": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepare": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "scan": "node dist/cli.js ."
+  },
+  "keywords": [
+    "security",
+    "mcp",
+    "model-context-protocol",
+    "ai-agent",
+    "claude-code",
+    "prompt-injection",
+    "sarif",
+    "skills",
+    "static-analysis"
+  ],
+  "author": "Rico Tri Wahyu",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ricotriwahyu/agent-sentinel.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
