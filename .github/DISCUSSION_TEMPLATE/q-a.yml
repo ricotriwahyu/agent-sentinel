@@ -1,0 +1,45 @@
+title: "[Q&A] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for asking about agent-sentinel! A clear question gets a faster answer.
+        For a confirmed bug or a feature request, please open an issue instead.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: The end goal, not only the step that failed.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try, and what happened?
+      description: Steps, config or code you used, and the result you expected compared to what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or error
+      description: Command you ran and the output. For a false positive or a missed finding, include a minimal file that reproduces it. Mask real secrets.
+      render: shell
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: agent-sentinel version (`agent-sentinel --version`), Node version, and how you run it (CLI, npx, GitHub Action)
+      placeholder: agent-sentinel 1.0.0, Node 22, GitHub Action
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: I searched existing discussions and issues.
+          required: true
+        - label: I removed secrets, tokens and personal data from this post.
+          required: true
