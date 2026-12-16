@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentFile, Finding } from './types.js';
-import { severityRank } from './types.js';
+import { CONFIG_KINDS, severityRank } from './types.js';
 import { scanText } from './text-rules.js';
 import { scanConfig } from './config-rules.js';
+import { scanFrontmatter } from './frontmatter-rules.js';
 import { discover, discoverUserPath, userLocations } from './discover.js';
 
 export interface IgnoreConfig {
@@ -13,12 +15,41 @@ export interface IgnoreConfig {
 
 export interface ScanOptions {
   ignore?: IgnoreConfig;
+  /** Fingerprints of accepted findings (see fingerprint()); matching findings are not reported. */
+  baseline?: string[];
 }
 
 export interface ScanResult {
   files: AgentFile[];
   findings: Finding[];
   suppressed: number;
+  /** Findings hidden because they are in the baseline. */
+  baselined: number;
+}
+
+/** Stable ID for a finding that survives unrelated edits: rule + file + message, without line numbers. */
+export function fingerprint(f: Finding): string {
+  return crypto.createHash('sha256').update(`${f.ruleId}\0${f.file}\0${f.message}`).digest('hex').slice(0, 16);
+}
+
+export interface BaselineFile {
+  tool: 'agent-sentinel';
+  version: 1;
+  findings: { fingerprint: string; ruleId: string; file: string; message: string }[];
+}
+
+export function makeBaseline(findings: Finding[]): BaselineFile {
+  return {
+    tool: 'agent-sentinel',
+    version: 1,
+    findings: findings.map((f) => ({ fingerprint: fingerprint(f), ruleId: f.ruleId, file: f.file, message: f.message })),
+  };
+}
+
+export function loadBaseline(file: string): string[] {
+  const json = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<BaselineFile>;
+  if (json.tool !== 'agent-sentinel' || !Array.isArray(json.findings)) throw new Error(`${file} is not an agent-sentinel baseline`);
+  return json.findings.map((f) => f.fingerprint);
 }
 
 /** Converts a simple glob (*, **, ?) to a RegExp over forward-slash paths. */
@@ -57,7 +88,7 @@ export function scanFiles(files: AgentFile[], options: ScanOptions = {}): ScanRe
 
   for (const file of files) {
     if (ignoredPaths.some((re) => re.test(file.display))) continue;
-    const raw = file.kind === 'mcp-config' || file.kind === 'claude-settings' ? scanConfig(file) : scanText(file);
+    const raw = CONFIG_KINDS.has(file.kind) ? scanConfig(file) : [...scanText(file), ...scanFrontmatter(file)];
     const seen = new Set<string>();
     for (const f of raw) {
       const key = `${f.ruleId}:${f.line}:${f.message}`;
@@ -71,8 +102,21 @@ export function scanFiles(files: AgentFile[], options: ScanOptions = {}): ScanRe
     }
   }
 
-  findings.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || a.file.localeCompare(b.file) || a.line - b.line);
-  return { files, findings, suppressed };
+  // Baseline entries are consumed one by one, so a second identical finding is still reported.
+  const remaining = new Map<string, number>();
+  for (const fp of options.baseline ?? []) remaining.set(fp, (remaining.get(fp) ?? 0) + 1);
+  let baselined = 0;
+  const reported = findings.filter((f) => {
+    const fp = fingerprint(f);
+    const left = remaining.get(fp) ?? 0;
+    if (left === 0) return true;
+    remaining.set(fp, left - 1);
+    baselined++;
+    return false;
+  });
+
+  reported.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || a.file.localeCompare(b.file) || a.line - b.line);
+  return { files, findings: reported, suppressed, baselined };
 }
 
 /** Loads .agent-sentinel.json from the scan root, if present. */
@@ -83,9 +127,9 @@ export function loadIgnoreConfig(root: string): IgnoreConfig | undefined {
   return json.ignore ?? undefined;
 }
 
-export function scanPaths(paths: string[], { user = false, ignore }: { user?: boolean; ignore?: IgnoreConfig } = {}): ScanResult {
+export function scanPaths(paths: string[], { user = false, ignore, baseline }: { user?: boolean } & ScanOptions = {}): ScanResult {
   const files: AgentFile[] = [];
   for (const p of paths) files.push(...discover(p));
   if (user) for (const p of userLocations()) files.push(...discoverUserPath(p));
-  return scanFiles(files, { ignore });
+  return scanFiles(files, { ignore, baseline });
 }

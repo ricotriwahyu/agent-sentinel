@@ -3,13 +3,19 @@ import type { Severity } from '../types.js';
 import { SEVERITIES } from '../types.js';
 import { RULES, RULE_BY_ID } from '../rules.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 export const HOMEPAGE = 'https://github.com/ricotriwahyu/agent-sentinel';
 
 export function counts(result: ScanResult): Record<Severity, number> {
   const c = Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
   for (const f of result.findings) c[f.severity]++;
   return c;
+}
+
+/** " (2 suppressed, 5 in baseline)" or "" when nothing was hidden. */
+function hidden(result: ScanResult, style: (s: string) => string): string {
+  const parts = [result.suppressed ? `${result.suppressed} suppressed` : '', result.baselined ? `${result.baselined} in baseline` : ''].filter(Boolean);
+  return parts.length ? style(` (${parts.join(', ')})`) : '';
 }
 
 const COLORS: Record<Severity, string> = { critical: '\x1b[1;37;41m', high: '\x1b[31m', medium: '\x1b[33m', low: '\x1b[36m', info: '\x1b[90m' };
@@ -43,7 +49,7 @@ export function text(result: ScanResult, color = true): string {
     '',
     `Scanned ${result.files.length} agent file${result.files.length === 1 ? '' : 's'}: ` +
       (result.findings.length ? summary : paint('\x1b[32m', 'no findings')) +
-      (result.suppressed ? paint(DIM, ` (${result.suppressed} suppressed)`) : ''),
+      hidden(result, (s) => paint(DIM, s)),
   );
   return lines.join('\n').replace(/^\n/, '');
 }
@@ -52,7 +58,7 @@ export function json(result: ScanResult): string {
   return JSON.stringify(
     {
       tool: { name: 'agent-sentinel', version: VERSION },
-      summary: { files: result.files.length, findings: result.findings.length, suppressed: result.suppressed, bySeverity: counts(result) },
+      summary: { files: result.files.length, findings: result.findings.length, suppressed: result.suppressed, baselined: result.baselined, bySeverity: counts(result) },
       files: result.files.map((f) => ({ path: f.display, kind: f.kind })),
       findings: result.findings,
     },
@@ -112,6 +118,28 @@ export function sarif(result: ScanResult): string {
   );
 }
 
+const ANNOTATION: Record<Severity, string> = { critical: 'error', high: 'error', medium: 'warning', low: 'notice', info: 'notice' };
+const escData = (s: string) => s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+const escProp = (s: string) => escData(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
+
+/** GitHub Actions workflow commands: findings show up as annotations on the PR diff, no code scanning needed. */
+export function github(result: ScanResult): string {
+  const lines = result.findings.map((f) => {
+    const rule = RULE_BY_ID.get(f.ruleId);
+    const title = `${f.ruleId} ${rule?.name ?? ''} (${f.severity})`.trim();
+    const file = f.file.replace(/^~\//, '');
+    return `::${ANNOTATION[f.severity]} file=${escProp(file)},line=${f.line},col=${f.column},title=${escProp(title)}::${escData(f.message)}`;
+  });
+  const c = counts(result);
+  const summary = SEVERITIES.slice()
+    .reverse()
+    .filter((s) => c[s])
+    .map((s) => `${c[s]} ${s}`)
+    .join(', ');
+  lines.push(`agent-sentinel: scanned ${result.files.length} agent files, ${result.findings.length ? summary : 'no findings'}${hidden(result, (s) => s)}`);
+  return lines.join('\n');
+}
+
 const ICON: Record<Severity, string> = { critical: '🟥', high: '🟧', medium: '🟨', low: '🟦', info: '⬜' };
 
 /** GitHub-flavoured markdown, e.g. for $GITHUB_STEP_SUMMARY or a PR comment. */
@@ -125,7 +153,7 @@ export function markdown(result: ScanResult): string {
           .map((s) => `${ICON[s]} ${c[s]} ${s}`)
           .join(' · ')
       : '✅ no findings'
-  }${result.suppressed ? ` (${result.suppressed} suppressed)` : ''}\n`;
+  }${hidden(result, (s) => s)}\n`;
   if (!result.findings.length) return head;
   const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const rows = result.findings.map((f) => `| ${ICON[f.severity]} ${f.severity} | ${f.ruleId} | \`${esc(f.file)}:${f.line}\` | ${esc(f.message)} |`);
