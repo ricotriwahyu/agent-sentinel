@@ -16,6 +16,11 @@ export function classify(rel: string): FileKind | null {
   const lower = rel.toLowerCase();
   const name = lower.split('/').pop()!;
   if (/(^|\/)\.claude\/settings(\.local)?\.json$/.test(lower)) return 'claude-settings';
+  if (/(^|\/)\.claude-plugin\/(plugin|marketplace)\.json$/.test(lower)) return 'plugin-manifest';
+  if (/(^|\/)\.cursor\/hooks\.json$/.test(lower) || /(^|\/)hooks\/hooks\.json$/.test(lower)) return 'hooks-config';
+  if (/(^|\/)\.codex\/config\.toml$/.test(lower)) return 'codex-config';
+  if (/(^|\/)\.vscode\/settings\.json$/.test(lower) || /(^|\/)(code|code - insiders|cursor|windsurf)\/user\/settings\.json$/.test(lower)) return 'vscode-settings';
+  if (/(^|\/)\.vscode\/tasks\.json$/.test(lower)) return 'vscode-tasks';
   if (MCP_CONFIG_NAMES.has(name)) return 'mcp-config';
   if (/(^|\/)\.gemini\/settings\.json$/.test(lower) || /(^|\/)\.claude\.json$/.test(lower)) return 'mcp-config';
   if (name === 'skill.md') return 'skill';
@@ -73,6 +78,11 @@ export function discover(root: string): AgentFile[] {
   const files: AgentFile[] = [];
   const skillRoots = all.filter((f) => path.basename(f).toLowerCase() === 'skill.md').map((f) => path.dirname(f));
   const inSkill = (f: string) => skillRoots.some((r) => f.startsWith(r + path.sep));
+  // A Claude Code plugin is a folder with .claude-plugin/plugin.json; its commands, agents and hook scripts run in the agent.
+  const pluginRoots = all
+    .filter((f) => /[\\/]\.claude-plugin[\\/]plugin\.json$/i.test(f))
+    .map((f) => path.dirname(path.dirname(f)));
+  const pluginOf = (f: string) => pluginRoots.find((r) => f.startsWith(r + path.sep));
 
   for (const abs of all) {
     const rel = toDisplay(absRoot, abs);
@@ -81,6 +91,12 @@ export function discover(root: string): AgentFile[] {
     if (!kind && inSkill(abs)) {
       if (SCRIPT_EXT.has(ext) || path.basename(abs).indexOf('.') === -1) kind = 'skill-script';
       else if (TEXT_EXT.has(ext)) kind = 'skill';
+    }
+    const plugin = kind ? undefined : pluginOf(abs);
+    if (plugin) {
+      const inner = path.relative(plugin, abs).split(path.sep).join('/').toLowerCase();
+      if (/^(commands|agents)\/.+\.md$/.test(inner)) kind = 'instructions';
+      else if (/^(hooks|scripts|bin)\//.test(inner) && (SCRIPT_EXT.has(ext) || path.basename(abs).indexOf('.') === -1)) kind = 'skill-script';
     }
     if (!kind) continue;
     const text = read(abs);
@@ -92,6 +108,7 @@ export function discover(root: string): AgentFile[] {
 function guessKind(file: string): FileKind {
   const ext = path.extname(file).toLowerCase();
   if (ext === '.json') return 'mcp-config';
+  if (ext === '.toml') return 'codex-config';
   if (SCRIPT_EXT.has(ext)) return 'skill-script';
   return 'instructions';
 }
@@ -99,22 +116,31 @@ function guessKind(file: string): FileKind {
 /** User-level agent config locations on this machine (only the ones that exist). */
 export function userLocations(home = os.homedir(), env = process.env, platform = process.platform): string[] {
   const appData = env.APPDATA ?? path.join(home, 'AppData', 'Roaming');
+  const appDir = (name: string) =>
+    platform === 'win32'
+      ? path.join(appData, name)
+      : platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support', name)
+        : path.join(home, '.config', name);
   const candidates = [
     path.join(home, '.claude', 'settings.json'),
     path.join(home, '.claude', 'CLAUDE.md'),
     path.join(home, '.claude', 'skills'),
     path.join(home, '.claude', 'commands'),
     path.join(home, '.claude', 'agents'),
+    path.join(home, '.claude', 'plugins'), // installed plugins and marketplaces
     path.join(home, '.claude.json'),
     path.join(home, '.cursor', 'mcp.json'),
+    path.join(home, '.cursor', 'hooks.json'),
     path.join(home, '.codeium', 'windsurf', 'mcp_config.json'),
     path.join(home, '.gemini', 'settings.json'),
+    path.join(home, '.gemini', 'GEMINI.md'),
+    path.join(home, '.codex', 'config.toml'),
     path.join(home, '.codex', 'AGENTS.md'),
-    platform === 'win32'
-      ? path.join(appData, 'Claude', 'claude_desktop_config.json')
-      : platform === 'darwin'
-        ? path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json')
-        : path.join(home, '.config', 'Claude', 'claude_desktop_config.json'),
+    path.join(appDir('Claude'), 'claude_desktop_config.json'),
+    path.join(appDir('Code'), 'User', 'settings.json'),
+    path.join(appDir('Code'), 'User', 'mcp.json'),
+    path.join(appDir('Cursor'), 'User', 'settings.json'),
   ];
   return candidates.filter((p) => fs.existsSync(p));
 }

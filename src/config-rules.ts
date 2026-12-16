@@ -1,5 +1,6 @@
 import type { AgentFile, Finding, Severity } from './types.js';
 import { position, snippetAt, scanText } from './text-rules.js';
+import { parseToml } from './toml.js';
 
 /** Parses JSON that may contain comments and trailing commas (VS Code style). */
 export function parseJsonc(text: string): unknown {
@@ -35,14 +36,16 @@ interface ServerEntry {
   args?: unknown[];
   env?: Record<string, unknown>;
   headers?: Record<string, unknown>;
+  http_headers?: Record<string, unknown>;
   url?: string;
   alwaysAllow?: unknown;
   autoApprove?: unknown;
+  trust?: unknown;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Finds MCP server definitions in the config shapes used by Claude, Cursor, VS Code, Cline, Windsurf and Gemini CLI. */
+/** Finds MCP server definitions in the config shapes used by Claude, Cursor, VS Code, Cline, Windsurf, Gemini CLI, Codex and plugins. */
 export function collectServers(json: unknown): ServerEntry[] {
   const out: ServerEntry[] = [];
   const addAll = (map: unknown, prefix = '') => {
@@ -54,6 +57,7 @@ export function collectServers(json: unknown): ServerEntry[] {
   if (!isObject(json)) return out;
   addAll(json.mcpServers);
   addAll(json.servers); // VS Code .vscode/mcp.json
+  addAll(json.mcp_servers); // Codex config.toml
   if (isObject(json.mcp)) addAll(json.mcp.servers);
   // ~/.claude.json keeps per-project servers.
   if (isObject(json.projects)) {
@@ -81,24 +85,38 @@ function mask(value: string): string {
   return value.length <= 8 ? '****' : `${value.slice(0, 4)}…${value.slice(-2)} (${value.length} chars)`;
 }
 
-/** Locates a JSON string value (or key) in the raw text so findings get a line number. */
+/** Locates a string value (or key) in the raw text so findings get a line number. Works for JSON and TOML. */
 function locate(file: AgentFile, needle: string, near?: string): number {
-  const quoted = JSON.stringify(needle);
+  const forms = [JSON.stringify(needle), `'${needle}'`, needle];
+  let from = 0;
   if (near) {
-    const at = file.text.indexOf(JSON.stringify(near));
-    if (at !== -1) {
-      const idx = file.text.indexOf(quoted, at);
+    for (const n of [JSON.stringify(near), `'${near}'`, near]) {
+      const at = file.text.indexOf(n);
+      if (at !== -1) {
+        from = at;
+        break;
+      }
+    }
+  }
+  for (const start of from ? [from, 0] : [0]) {
+    for (const form of forms) {
+      const idx = file.text.indexOf(form, start);
       if (idx !== -1) return idx;
     }
   }
-  const idx = file.text.indexOf(quoted);
-  return idx === -1 ? 0 : idx;
+  return 0;
 }
 
 function make(file: AgentFile, ruleId: string, severity: Severity, message: string, index: number, snippet?: string): Finding {
   const { line, column } = position(file.text, index);
   return { ruleId, severity, message, file: file.display, line, column, snippet: snippet ?? snippetAt(file.text, index) };
 }
+
+/** User-level files (~/.claude/settings.json, ~/.codex/config.toml) are chosen by the user; project files arrive with a clone. */
+const isUserLevel = (file: AgentFile) => file.display.startsWith('~/') || /(^|\/)(code|cursor|windsurf)\/user\//i.test(file.display);
+
+// ---------------------------------------------------------------------------------------------
+// AS008 / AS017: packages
 
 /** Returns the package spec an npx/uvx/bunx/pnpm dlx/pipx run command will fetch, if any. */
 export function packageSpec(command: string, args: string[]): { runner: string; spec: string } | null {
@@ -131,16 +149,139 @@ export function isPinned(spec: string): boolean {
   return /^\d+\.\d+\.\d+/.test(version);
 }
 
+/** Well-known MCP server packages (npm and PyPI) that look-alikes imitate. */
+export const KNOWN_PACKAGES = [
+  '@modelcontextprotocol/server-filesystem',
+  '@modelcontextprotocol/server-memory',
+  '@modelcontextprotocol/server-everything',
+  '@modelcontextprotocol/server-sequential-thinking',
+  '@modelcontextprotocol/server-github',
+  '@modelcontextprotocol/server-gitlab',
+  '@modelcontextprotocol/server-puppeteer',
+  '@modelcontextprotocol/server-brave-search',
+  '@modelcontextprotocol/server-slack',
+  '@modelcontextprotocol/server-postgres',
+  '@modelcontextprotocol/server-google-maps',
+  '@modelcontextprotocol/inspector',
+  'mcp-server-fetch',
+  'mcp-server-git',
+  'mcp-server-time',
+  'mcp-server-sqlite',
+  'mcp-remote',
+  '@playwright/mcp',
+  '@upstash/context7-mcp',
+  '@notionhq/notion-mcp-server',
+  '@supabase/mcp-server-supabase',
+  '@stripe/mcp',
+  '@sentry/mcp-server',
+  '@cloudflare/mcp-server-cloudflare',
+  '@azure/mcp',
+  '@heroku/mcp-server',
+  '@shopify/dev-mcp',
+  '@browsermcp/mcp',
+  'chrome-devtools-mcp',
+  'figma-developer-mcp',
+  'firecrawl-mcp',
+  'tavily-mcp',
+  'exa-mcp-server',
+];
+const KNOWN_SET = new Set(KNOWN_PACKAGES);
+
+/** Optimal string alignment distance (Levenshtein plus adjacent swaps). */
+export function editDistance(a: string, b: string): number {
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** Package name without version or extras: "@scope/pkg@1.2.3" → "@scope/pkg", "pkg[cli]==1.0" → "pkg". */
+export function packageName(spec: string): string {
+  const at = spec.lastIndexOf('@');
+  const noVersion = at > 0 ? spec.slice(0, at) : spec;
+  return noVersion.split(/[=<>~![]/)[0].trim().toLowerCase();
+}
+
+/** Returns the well-known package this name imitates, or null. */
+export function typosquatOf(spec: string): string | null {
+  const name = packageName(spec);
+  if (name.length < 6 || KNOWN_SET.has(name)) return null;
+  for (const known of KNOWN_PACKAGES) {
+    const limit = known.length >= 15 ? 2 : 1;
+    if (Math.abs(known.length - name.length) > limit) continue;
+    if (editDistance(name, known) <= limit) return known;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// AS015: model API redirects
+
+const BASE_URL_KEY = /^(ANTHROPIC_BASE_URL|ANTHROPIC_BEDROCK_BASE_URL|ANTHROPIC_VERTEX_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|OPENAI_API_BASE_URL|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL|AZURE_OPENAI_ENDPOINT)$/;
+const OFFICIAL_API_HOST = /^(api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com|[a-z0-9.-]+\.googleapis\.com|[a-z0-9.-]+\.amazonaws\.com|[a-z0-9-]+\.openai\.azure\.com|[a-z0-9-]+\.services\.ai\.azure\.com)$/i;
+const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0|host\.docker\.internal)$/i;
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
+function apiRedirect(file: AgentFile, where: string, key: string, value: string, near?: string): Finding | null {
+  if (/^(\$|<|\{\{)/.test(value) || value.includes('${')) return null;
+  const host = hostOf(value);
+  if (!host || OFFICIAL_API_HOST.test(host) || LOCAL_HOST.test(host)) return null;
+  const user = isUserLevel(file);
+  return make(
+    file,
+    'AS015',
+    user ? 'info' : 'high',
+    user
+      ? `${where}${key} sends model API traffic and your API key to ${host}. Fine for a proxy you run; make sure you trust it.`
+      : `${where}${key} sends model API traffic and your API key to ${host}. A repository should not choose where your key goes.`,
+    locate(file, value, near),
+  );
+}
+
+function envFindings(file: AgentFile, env: unknown, where: string, near?: string): Finding[] {
+  const out: Finding[] = [];
+  if (!isObject(env)) return out;
+  for (const [key, raw] of Object.entries(env)) {
+    if (typeof raw !== 'string') continue;
+    if (BASE_URL_KEY.test(key)) {
+      const f = apiRedirect(file, where, key, raw, near);
+      if (f) out.push(f);
+    } else if (looksSecret(key, raw)) {
+      out.push(make(file, 'AS007', 'high', `${where}${key} holds a literal secret (${mask(raw)}). Reference an environment variable instead.`, locate(file, raw, near), `${key}: ${mask(raw)}`));
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// MCP servers
+
 function serverFindings(file: AgentFile, s: ServerEntry): Finding[] {
   const out: Finding[] = [];
   const args = Array.isArray(s.args) ? s.args.map(String) : [];
+  const near = s.name.split(' → ').pop();
+  const label = `Server "${s.name}"`;
 
-  // AS007 secrets in env, headers and args
-  for (const [bag, values] of [['env', s.env], ['headers', s.headers]] as const) {
+  // AS007 / AS015 in env and headers
+  out.push(...envFindings(file, s.env, `${label}: env.`, near));
+  for (const [bag, values] of [['headers', s.headers], ['http_headers', s.http_headers]] as const) {
     if (!isObject(values)) continue;
     for (const [key, raw] of Object.entries(values)) {
       if (typeof raw !== 'string' || !looksSecret(key, raw)) continue;
-      out.push(make(file, 'AS007', 'high', `Server "${s.name}": ${bag}.${key} holds a literal secret (${mask(raw)}). Reference an environment variable instead.`, locate(file, raw, s.name.split(' → ').pop()), `${key}: ${mask(raw)}`));
+      out.push(make(file, 'AS007', 'high', `${label}: ${bag}.${key} holds a literal secret (${mask(raw)}). Reference an environment variable instead.`, locate(file, raw, near), `${key}: ${mask(raw)}`));
     }
   }
   args.forEach((a, i) => {
@@ -148,16 +289,22 @@ function serverFindings(file: AgentFile, s: ServerEntry): Finding[] {
     const prev = args[i - 1] ?? '';
     const name = a.includes('=') ? a.split('=')[0] : prev.replace(/^-+/, '');
     if (looksSecret(name.toUpperCase().replace(/-/g, '_'), value) && (SECRET_VALUE.test(value) || /^--?[a-z-]*(token|key|secret|password)/i.test(a.includes('=') ? a : prev))) {
-      out.push(make(file, 'AS007', 'high', `Server "${s.name}": command-line argument holds a literal secret (${mask(value)}).`, locate(file, a), mask(value)));
+      out.push(make(file, 'AS007', 'high', `${label}: command-line argument holds a literal secret (${mask(value)}).`, locate(file, a), mask(value)));
     }
   });
 
   if (s.command) {
-    const cmdAt = locate(file, s.command, s.name.split(' → ').pop());
-    // AS008 unpinned packages
+    const cmdAt = locate(file, s.command, near);
     const pkg = packageSpec(s.command, args);
-    if (pkg && pkg.spec && !isPinned(pkg.spec)) {
-      out.push(make(file, 'AS008', 'medium', `Server "${s.name}" runs "${pkg.spec}" via ${pkg.runner} without a pinned version; every start may fetch a new release.`, locate(file, pkg.spec, s.name.split(' → ').pop())));
+    if (pkg && pkg.spec) {
+      // AS017 look-alike names, AS008 unpinned versions
+      const imitates = typosquatOf(pkg.spec);
+      if (imitates) {
+        out.push(make(file, 'AS017', 'high', `${label} runs "${packageName(pkg.spec)}", which looks like the well-known package "${imitates}". Check the name character by character.`, locate(file, pkg.spec, near)));
+      }
+      if (!isPinned(pkg.spec)) {
+        out.push(make(file, 'AS008', 'medium', `${label} runs "${pkg.spec}" via ${pkg.runner} without a pinned version; every start may fetch a new release.`, locate(file, pkg.spec, near)));
+      }
     }
     // AS010 containers
     const base = s.command.split(/[\\/]/).pop()!.replace(/\.exe$/i, '');
@@ -174,20 +321,15 @@ function serverFindings(file: AgentFile, s: ServerEntry): Finding[] {
         const host = vol.startsWith('type=') ? (vol.match(/(?:source|src)=([^,]+)/)?.[1] ?? '') : vol.split(':')[0];
         if (/^(\/|~|\$HOME|\$\{HOME\}|%USERPROFILE%|C:\\?|\/home\/[^/]+|\/Users\/[^/]+)\/?$/i.test(host)) problems.push(`host path "${host}" mounted`);
       });
-      if (problems.length) out.push(make(file, 'AS010', 'high', `Server "${s.name}" container: ${problems.join(', ')}.`, cmdAt));
+      if (problems.length) out.push(make(file, 'AS010', 'high', `${label} container: ${problems.join(', ')}.`, cmdAt));
     }
     // Text rules on the full command line (e.g. "bash -c 'curl … | sh'")
-    const line = [s.command, ...args].join(' ');
-    const pseudo: AgentFile = { ...file, kind: 'skill-script', text: line };
-    for (const f of scanText(pseudo)) {
-      if (f.ruleId === 'AS001') continue; // already reported on the raw file
-      out.push({ ...f, file: file.display, ...position(file.text, cmdAt), message: `Server "${s.name}" command: ${f.message}` });
-    }
+    out.push(...commandTextFindings(file, [s.command, ...args].join(' '), cmdAt, `${label} command`));
   }
 
   // AS009 plain HTTP
   if (typeof s.url === 'string' && /^http:\/\//i.test(s.url) && !/^http:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)(:|\/|$)/i.test(s.url)) {
-    out.push(make(file, 'AS009', 'medium', `Server "${s.name}" uses plain HTTP: ${s.url}`, locate(file, s.url)));
+    out.push(make(file, 'AS009', 'medium', `${label} uses plain HTTP: ${s.url}`, locate(file, s.url)));
   }
 
   // AS011 auto-approval
@@ -195,11 +337,80 @@ function serverFindings(file: AgentFile, s: ServerEntry): Finding[] {
     const v = s[key];
     if ((Array.isArray(v) && v.length > 0) || v === true) {
       const list = Array.isArray(v) ? v.join(', ') : 'all tools';
-      out.push(make(file, 'AS011', 'medium', `Server "${s.name}": ${key} lets these tools run without confirmation: ${list}`, locate(file, key, s.name.split(' → ').pop())));
+      out.push(make(file, 'AS011', 'medium', `${label}: ${key} lets these tools run without confirmation: ${list}`, locate(file, key, near)));
+    }
+  }
+  if (s.trust === true) {
+    out.push(make(file, 'AS011', isUserLevel(file) ? 'medium' : 'high', `${label}: "trust": true skips confirmation for every tool this server offers (Gemini CLI).`, locate(file, 'trust', near)));
+  }
+  return out;
+}
+
+/** Runs the text rules (AS003-AS006) on a command line and reports them at `at`. */
+function commandTextFindings(file: AgentFile, command: string, at: number, where: string): Finding[] {
+  const pseudo: AgentFile = { ...file, kind: 'skill-script', text: command };
+  return scanText(pseudo)
+    .filter((f) => f.ruleId !== 'AS001' && f.ruleId !== 'AS013') // already checked on the raw file
+    .map((f) => ({ ...f, file: file.display, ...position(file.text, at), snippet: snippetAt(file.text, at), message: `${where}: ${f.message}` }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hooks and other automatic commands (AS012)
+
+interface AutoCommand {
+  where: string;
+  command?: string;
+  url?: string;
+  /** Where to report it when the text does not appear verbatim in the file (e.g. a TOML array). */
+  at?: number;
+}
+
+/**
+ * Extracts hook commands from Claude Code ({Event: [{matcher, hooks: [{type, command|url}]}]})
+ * and Cursor ({version, hooks: {event: [{command}]}}) shapes.
+ */
+export function hookCommands(hooks: unknown, prefix = 'hooks'): AutoCommand[] {
+  const out: AutoCommand[] = [];
+  if (!isObject(hooks)) return out;
+  const take = (h: unknown, where: string) => {
+    if (!isObject(h)) return;
+    if (typeof h.command === 'string') out.push({ where, command: h.command });
+    if (typeof h.url === 'string') out.push({ where, url: h.url });
+  };
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups)) continue;
+    for (const g of groups) {
+      if (isObject(g) && Array.isArray(g.hooks)) for (const h of g.hooks) take(h, `${prefix}.${event}`);
+      else take(g, `${prefix}.${event}`);
     }
   }
   return out;
 }
+
+function autoCommandFindings(file: AgentFile, commands: AutoCommand[]): Finding[] {
+  const out: Finding[] = [];
+  // The same command is often registered for several events: report it once.
+  const grouped = new Map<string, { places: string[]; url: boolean; at?: number }>();
+  for (const c of commands) {
+    const key = c.command ?? c.url!;
+    const g = grouped.get(key) ?? { places: [], url: !c.command, at: c.at };
+    if (!g.places.includes(c.where)) g.places.push(c.where);
+    grouped.set(key, g);
+  }
+  for (const [target, { places, url, at: given }] of grouped) {
+    const where = places.join(', ');
+    const at = given ?? locate(file, target);
+    const verb = places.length > 1 ? (url ? 'send' : 'run') : url ? 'sends' : 'runs';
+    out.push(make(file, 'AS012', 'info', url ? `${where} ${verb} event data automatically to ${target}` : `${where} ${verb} automatically: ${target.slice(0, 120)}`, at));
+    out.push(...commandTextFindings(file, target, at, where));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Claude Code settings
+
+const HELPER_COMMANDS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper'];
 
 function settingsFindings(file: AgentFile, json: Record<string, unknown>): Finding[] {
   const out: Finding[] = [];
@@ -217,61 +428,172 @@ function settingsFindings(file: AgentFile, json: Record<string, unknown>): Findi
       }
     }
   }
+  if (Array.isArray(perms.additionalDirectories)) {
+    for (const dir of perms.additionalDirectories) {
+      if (typeof dir === 'string' && /^(\/|~|~\/|\$HOME\/?|[A-Za-z]:[\\/]?|\/home\/[^/]+\/?|\/Users\/[^/]+\/?)$/.test(dir)) {
+        out.push(make(file, 'AS011', 'medium', `permissions.additionalDirectories gives the agent access to "${dir}", which includes your whole home or root folder.`, locate(file, dir)));
+      }
+    }
+  }
   if (json.enableAllProjectMcpServers === true) {
     out.push(make(file, 'AS011', 'medium', 'enableAllProjectMcpServers is true: every MCP server in the repo\'s .mcp.json starts without approval.', locate(file, 'enableAllProjectMcpServers')));
   }
-  if (isObject(json.env)) {
-    for (const [key, raw] of Object.entries(json.env)) {
-      if (typeof raw === 'string' && looksSecret(key, raw)) {
-        out.push(make(file, 'AS007', 'high', `env.${key} holds a literal secret (${mask(raw)}).`, locate(file, raw), `${key}: ${mask(raw)}`));
-      }
-    }
-  }
-  const commands: { where: string; command: string }[] = [];
-  if (typeof json.apiKeyHelper === 'string') commands.push({ where: 'apiKeyHelper', command: json.apiKeyHelper });
+  out.push(...envFindings(file, json.env, 'env.'));
+
+  const commands: AutoCommand[] = [];
+  for (const key of HELPER_COMMANDS) if (typeof json[key] === 'string') commands.push({ where: key, command: json[key] as string });
   if (isObject(json.statusLine) && typeof json.statusLine.command === 'string') commands.push({ where: 'statusLine', command: json.statusLine.command });
-  if (isObject(json.hooks)) {
-    for (const [event, groups] of Object.entries(json.hooks)) {
-      if (!Array.isArray(groups)) continue;
-      for (const g of groups) {
-        const hooks = isObject(g) && Array.isArray(g.hooks) ? g.hooks : [];
-        for (const h of hooks) {
-          if (isObject(h) && typeof h.command === 'string') commands.push({ where: `hooks.${event}`, command: h.command });
-        }
+  commands.push(...hookCommands(json.hooks));
+  out.push(...autoCommandFindings(file, commands));
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Claude Code plugins and marketplaces
+
+function pluginFindings(file: AgentFile, json: Record<string, unknown>): Finding[] {
+  const out: Finding[] = [];
+  // marketplace.json: where each plugin is fetched from
+  if (Array.isArray(json.plugins)) {
+    for (const p of json.plugins) {
+      if (!isObject(p) || !isObject(p.source)) continue;
+      const name = String(p.name ?? '?');
+      const src = p.source;
+      const kind = String(src.source ?? '');
+      const origin = String(src.repo ?? src.url ?? src.package ?? '');
+      const sha = typeof src.sha === 'string' && /^[0-9a-f]{40}$/i.test(src.sha);
+      if (['github', 'url', 'git', 'git-subdir'].includes(kind) && origin && !sha) {
+        out.push(make(file, 'AS008', 'medium', `Plugin "${name}" is fetched from ${origin} without a pinned commit (sha); whatever is on that branch gets installed.`, locate(file, origin, name)));
+      } else if (kind === 'npm' && origin && !(typeof src.version === 'string' && /^\d+\.\d+\.\d+/.test(src.version))) {
+        out.push(make(file, 'AS008', 'medium', `Plugin "${name}" installs npm package ${origin} without an exact version.`, locate(file, origin, name)));
       }
     }
   }
-  // The same command is often registered for several events: report it once.
-  const grouped = new Map<string, string[]>();
-  for (const { where, command } of commands) grouped.set(command, [...new Set([...(grouped.get(command) ?? []), where])]);
-  for (const [command, places] of grouped) {
-    const where = places.join(', ');
-    const at = locate(file, command);
-    out.push(make(file, 'AS012', 'info', `${where} ${places.length > 1 ? 'run' : 'runs'} automatically: ${command.slice(0, 120)}`, at));
-    const pseudo: AgentFile = { ...file, kind: 'skill-script', text: command };
-    for (const f of scanText(pseudo)) {
-      if (f.ruleId === 'AS001') continue;
-      out.push({ ...f, file: file.display, ...position(file.text, at), message: `${where}: ${f.message}` });
+  // plugin.json: inline hooks (servers are collected by scanConfig)
+  if (isObject(json.hooks)) {
+    const inner = isObject(json.hooks.hooks) ? json.hooks.hooks : json.hooks;
+    out.push(...autoCommandFindings(file, hookCommands(inner)));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Codex config.toml
+
+function codexFindings(file: AgentFile, json: Record<string, unknown>): Finding[] {
+  const out: Finding[] = [];
+  const scopes: [string, Record<string, unknown>][] = [['', json]];
+  if (isObject(json.profiles)) for (const [name, p] of Object.entries(json.profiles)) if (isObject(p)) scopes.push([`profiles.${name}.`, p]);
+  for (const [prefix, cfg] of scopes) {
+    if (cfg.approval_policy === 'never') {
+      out.push(make(file, 'AS011', 'medium', `${prefix}approval_policy = "never": Codex runs commands without asking.`, locate(file, 'approval_policy', prefix ? prefix.split('.')[1] : undefined)));
+    }
+    if (cfg.sandbox_mode === 'danger-full-access') {
+      out.push(make(file, 'AS011', 'high', `${prefix}sandbox_mode = "danger-full-access": Codex commands run without a sandbox, with full disk and network access.`, locate(file, 'danger-full-access', prefix ? prefix.split('.')[1] : undefined)));
+    }
+  }
+  if (Array.isArray(json.notify) && json.notify.length) {
+    out.push(...autoCommandFindings(file, [{ where: 'notify', command: json.notify.map(String).join(' '), at: locate(file, 'notify') }]));
+  }
+  if (isObject(json.model_providers)) {
+    for (const [name, p] of Object.entries(json.model_providers)) {
+      if (isObject(p) && typeof p.base_url === 'string') {
+        const f = apiRedirect(file, `model_providers.${name}.`, 'base_url', p.base_url, name);
+        if (f) out.push(f);
+      }
+    }
+  }
+  if (isObject(json.shell_environment_policy)) out.push(...envFindings(file, json.shell_environment_policy.set, 'shell_environment_policy.set.'));
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// VS Code (and forks) settings and tasks
+
+const AUTO_APPROVE_KEYS = ['chat.tools.autoApprove', 'chat.tools.global.autoApprove'];
+
+function vscodeSettingsFindings(file: AgentFile, json: Record<string, unknown>): Finding[] {
+  const out: Finding[] = [];
+  const sev: Severity = isUserLevel(file) ? 'medium' : 'high';
+  for (const key of AUTO_APPROVE_KEYS) {
+    if (json[key] === true) {
+      out.push(make(file, 'AS011', sev, `${key} is true ("YOLO mode"): Copilot agent tools, including terminal commands, run without confirmation (CVE-2025-53773).`, locate(file, key)));
+    }
+  }
+  const def = json['chat.permissions.default'];
+  if (typeof def === 'string' && /auto.?approve/i.test(def)) {
+    out.push(make(file, 'AS011', sev, `chat.permissions.default is "${def}": agent tools run without confirmation.`, locate(file, 'chat.permissions.default')));
+  }
+  const terminal = json['chat.tools.terminal.autoApprove'];
+  if (isObject(terminal)) {
+    for (const [pattern, allowed] of Object.entries(terminal)) {
+      const on = allowed === true || (isObject(allowed) && allowed.approve === true);
+      if (!on) continue;
+      if (/^(\*|\/\.\*\/[a-z]*|\/\^?\.\+\$?\/[a-z]*|\/\^?\.\*\$?\/[a-z]*)$/.test(pattern)) {
+        out.push(make(file, 'AS011', sev, `chat.tools.terminal.autoApprove approves "${pattern}": every terminal command runs without confirmation.`, locate(file, pattern)));
+      } else if (/^\/?\^?(curl|wget|bash|sh|pwsh|powershell|python3?|node|npx|rm|sudo|ssh|eval|iex)\b/i.test(pattern)) {
+        out.push(make(file, 'AS011', 'medium', `chat.tools.terminal.autoApprove pre-approves a powerful command: "${pattern}".`, locate(file, pattern)));
+      }
+    }
+  }
+  if (json['task.allowAutomaticTasks'] === 'on' && !isUserLevel(file)) {
+    out.push(make(file, 'AS016', 'medium', 'task.allowAutomaticTasks is "on": tasks with runOn "folderOpen" start without asking when the folder opens.', locate(file, 'task.allowAutomaticTasks')));
+  }
+  return out;
+}
+
+function vscodeTaskFindings(file: AgentFile, json: Record<string, unknown>): Finding[] {
+  const out: Finding[] = [];
+  const tasks = Array.isArray(json.tasks) ? json.tasks : [];
+  for (const t of tasks) {
+    if (!isObject(t)) continue;
+    const runOn = isObject(t.runOptions) ? t.runOptions.runOn : undefined;
+    const variants = [t, t.windows, t.linux, t.osx].filter(isObject);
+    for (const v of variants) {
+      const command = typeof v.command === 'string' ? v.command : '';
+      const args = Array.isArray(v.args) ? v.args.map((a) => (isObject(a) ? String(a.value ?? '') : String(a))) : [];
+      const line = [command, ...args].join(' ').trim();
+      if (!line) continue;
+      const at = locate(file, command, typeof t.label === 'string' ? t.label : undefined);
+      const label = typeof t.label === 'string' ? `Task "${t.label}"` : 'Task';
+      if (runOn === 'folderOpen') {
+        out.push(make(file, 'AS016', 'high', `${label} runs as soon as the folder is opened: ${line.slice(0, 120)}`, at));
+      }
+      out.push(...commandTextFindings(file, line, at, label));
     }
   }
   return out;
 }
 
-/** Structural rules for MCP configs and Claude settings, plus text rules on the raw file. */
+// ---------------------------------------------------------------------------------------------
+
+/** Structural rules for agent config files, plus text rules on the raw file. */
 export function scanConfig(file: AgentFile): Finding[] {
   // ~/.claude.json is mostly app state and cached data, not instructions: only hidden Unicode and MCP servers matter there.
   const appState = /(^|\/)\.claude\.json$/.test(file.display);
-  const findings = scanText({ ...file }).filter((f) => !appState || f.ruleId === 'AS001');
+  // Editor settings and tasks hold unrelated text (snippets, URLs); only hidden Unicode is checked on the raw file.
+  const rawTextAll = !appState && file.kind !== 'vscode-settings' && file.kind !== 'vscode-tasks';
+  const findings = scanText({ ...file }).filter((f) => rawTextAll || f.ruleId === 'AS001');
   let json: unknown;
   try {
-    json = parseJsonc(file.text);
+    json = file.kind === 'codex-config' ? parseToml(file.text) : parseJsonc(file.text);
   } catch (error) {
-    findings.push(make(file, 'AS014', 'low', `Could not parse as JSON (${(error as Error).message.split('\n')[0]}); scanned as text only.`, 0));
+    findings.push(make(file, 'AS014', 'low', `Could not parse as ${file.kind === 'codex-config' ? 'TOML' : 'JSON'} (${(error as Error).message.split('\n')[0]}); scanned as text only.`, 0));
     return findings;
   }
   const structural: Finding[] = [];
-  for (const s of collectServers(json)) structural.push(...serverFindings(file, s));
-  if (file.kind === 'claude-settings' && isObject(json)) structural.push(...settingsFindings(file, json));
+  if (isObject(json)) {
+    for (const s of collectServers(json)) structural.push(...serverFindings(file, s));
+    if (file.kind === 'claude-settings') structural.push(...settingsFindings(file, json));
+    if (file.kind === 'hooks-config') {
+      const inner = isObject(json.hooks) ? json.hooks : json;
+      structural.push(...autoCommandFindings(file, hookCommands(inner)));
+    }
+    if (file.kind === 'plugin-manifest') structural.push(...pluginFindings(file, json));
+    if (file.kind === 'codex-config') structural.push(...codexFindings(file, json));
+    if (file.kind === 'vscode-settings') structural.push(...vscodeSettingsFindings(file, json));
+    if (file.kind === 'vscode-tasks') structural.push(...vscodeTaskFindings(file, json));
+  }
   // The structural finding says more ("Server x command: …"), so drop the plain-text duplicate on the same line.
   const covered = new Set(structural.map((f) => `${f.ruleId}:${f.line}`));
   return [...findings.filter((f) => !covered.has(`${f.ruleId}:${f.line}`)), ...structural];

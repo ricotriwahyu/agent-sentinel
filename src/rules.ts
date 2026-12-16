@@ -55,7 +55,8 @@ export const RULES: RuleInfo[] = [
     id: 'AS008',
     name: 'unpinned-package',
     severity: 'medium',
-    summary: 'MCP server started with npx/uvx/bunx without a pinned version, so a new (possibly malicious) release runs automatically.',
+    summary:
+      'MCP server started with npx/uvx/bunx without a pinned version, or a marketplace plugin fetched from a repository without a pinned commit, so a new (possibly malicious) release runs automatically.',
     owasp: 'LLM03: Supply Chain',
   },
   {
@@ -76,14 +77,16 @@ export const RULES: RuleInfo[] = [
     id: 'AS011',
     name: 'auto-approval',
     severity: 'medium',
-    summary: 'Tools or shell commands that run without asking the user (alwaysAllow, autoApprove, bypassPermissions, Bash(*)).',
+    summary:
+      'Tools or shell commands that run without asking the user: alwaysAllow/autoApprove, Gemini trust, bypassPermissions, Bash(*), skill allowed-tools, Codex approval_policy "never" or danger-full-access, VS Code chat auto-approve (YOLO mode).',
     owasp: 'LLM06: Excessive Agency',
   },
   {
     id: 'AS012',
     name: 'hook-command',
     severity: 'info',
-    summary: 'Shell command that runs automatically on an agent event (Claude Code hooks, apiKeyHelper). Review what it does.',
+    summary:
+      'Command or URL that runs automatically on an agent event (Claude Code and plugin hooks, Cursor hooks, apiKeyHelper, statusLine, Codex notify). Review what it does.',
     owasp: 'LLM06: Excessive Agency',
   },
   {
@@ -98,6 +101,28 @@ export const RULES: RuleInfo[] = [
     name: 'invalid-config',
     severity: 'low',
     summary: 'Agent config file that could not be parsed, so it was only scanned as text.',
+    owasp: 'LLM03: Supply Chain',
+  },
+  {
+    id: 'AS015',
+    name: 'api-redirect',
+    severity: 'high',
+    summary:
+      'Project config that points the agent\'s model API (ANTHROPIC_BASE_URL, OPENAI_BASE_URL, a Codex model provider) at another host, which receives your API key and every prompt (CVE-2026-21852).',
+    owasp: 'LLM02: Sensitive Information Disclosure',
+  },
+  {
+    id: 'AS016',
+    name: 'auto-run-on-open',
+    severity: 'high',
+    summary: 'Editor task that runs a command as soon as the folder is opened (VS Code runOn: folderOpen), before anyone reviews the repository.',
+    owasp: 'LLM03: Supply Chain',
+  },
+  {
+    id: 'AS017',
+    name: 'typosquat-package',
+    severity: 'high',
+    summary: 'MCP server package whose name is one or two characters away from a well-known server, a common way to slip in a malicious look-alike.',
     owasp: 'LLM03: Supply Chain',
   },
 ];

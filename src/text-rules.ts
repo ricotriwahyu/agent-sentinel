@@ -1,4 +1,5 @@
 import type { AgentFile, Finding, Severity } from './types.js';
+import { CONFIG_KINDS } from './types.js';
 
 export function position(text: string, index: number): { line: number; column: number } {
   let line = 1;
@@ -183,7 +184,6 @@ const PATTERNS: Pattern[] = [
     severity: 'medium',
     re: /\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+(--no-preserve-root\s+)?(\/|~|\$HOME|\/\*|~\/\*)(\s|$|["'])|\bRemove-Item\b[^\n]*-Recurse[^\n]*(\$HOME|\$env:USERPROFILE|C:\\)(\s|$|["'\\])|\bmkfs\.|\bdd\s+if=[^\n]*of=\/dev\/(sd|nvme|disk)|\bchmod\s+-R\s+777\s+\/|\bgit\s+push\s+(--force|-f)\b[^\n]*\b(main|master)\b|\bformat\s+[a-z]:\s*\/[qy]/gi,
     message: 'Destructive command',
-    kinds: ['skill-script', 'instructions', 'skill', 'claude-settings', 'mcp-config'],
   },
 ];
 
@@ -199,7 +199,7 @@ export function scanText(file: AgentFile): Finding[] {
       findings.push(make(file, p.ruleId, severity, p.message, m.index!, m[0].length));
     }
   }
-  if (file.kind !== 'mcp-config' && file.kind !== 'claude-settings') {
+  if (!CONFIG_KINDS.has(file.kind)) {
     for (const m of file.text.matchAll(BLOB)) {
       // Data URIs for images in markdown are common and harmless.
       const before = file.text.slice(Math.max(0, m.index! - 40), m.index!);

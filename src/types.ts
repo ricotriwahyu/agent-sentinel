@@ -7,7 +7,23 @@ export type FileKind =
   | 'claude-settings' // .claude/settings.json (permissions, hooks, env)
   | 'instructions' // CLAUDE.md, AGENTS.md, .cursorrules, slash commands, subagents
   | 'skill' // SKILL.md and markdown next to it
-  | 'skill-script'; // scripts shipped inside a skill folder
+  | 'skill-script' // scripts shipped inside a skill or plugin folder
+  | 'hooks-config' // Claude Code plugin hooks/hooks.json, .cursor/hooks.json
+  | 'plugin-manifest' // .claude-plugin/plugin.json and marketplace.json
+  | 'codex-config' // .codex/config.toml
+  | 'vscode-settings' // .vscode/settings.json, VS Code user settings
+  | 'vscode-tasks'; // .vscode/tasks.json
+
+/** Kinds parsed as structured config (JSON or TOML) instead of plain text. */
+export const CONFIG_KINDS: ReadonlySet<FileKind> = new Set([
+  'mcp-config',
+  'claude-settings',
+  'hooks-config',
+  'plugin-manifest',
+  'codex-config',
+  'vscode-settings',
+  'vscode-tasks',
+]);
 
 export interface AgentFile {
   /** Absolute path. */
