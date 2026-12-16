@@ -1,5 +1,5 @@
 name: agent-sentinel
-description: Offline security scan of AI agent files (MCP configs, Claude Code settings and hooks, skills, CLAUDE.md, AGENTS.md, Cursor rules).
+description: Offline security scan of AI agent files (MCP configs, Claude Code settings, hooks and plugins, skills, CLAUDE.md, AGENTS.md, Cursor, Codex, Gemini CLI, VS Code).
 author: Rico Tri Wahyu
 branding:
   icon: shield
@@ -14,6 +14,9 @@ inputs:
     default: high
   ignore:
     description: Comma-separated rule IDs to skip, e.g. AS008,AS012.
+    default: ''
+  baseline:
+    description: Optional baseline file (from --write-baseline); only findings not in it are reported.
     default: ''
   sarif-file:
     description: Where to write the SARIF report (upload it with github/codeql-action/upload-sarif).
@@ -40,11 +43,13 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         IGNORE: ${{ inputs.ignore }}
+        BASELINE: ${{ inputs.baseline }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         CLI: ${{ github.action_path }}/dist/cli.js
       run: |
         args=("$SCAN_PATH")
         if [ -n "$IGNORE" ]; then args+=(--ignore "$IGNORE"); fi
+        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
         node "$CLI" "${args[@]}" --format sarif --output "$SARIF_FILE" --fail-on none
         node "$CLI" "${args[@]}" --format markdown --fail-on none >> "$GITHUB_STEP_SUMMARY"
-        node "$CLI" "${args[@]}" --fail-on "$FAIL_ON"
+        node "$CLI" "${args[@]}" --format github --fail-on "$FAIL_ON"
