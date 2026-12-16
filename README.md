@@ -22,7 +22,13 @@ Cloning a repo and opening it in Claude Code, Cursor, Codex, Gemini CLI or VS Co
 | VS Code / Copilot | `.vscode/mcp.json`, `.vscode/settings.json`, `.vscode/tasks.json`, user `settings.json` and `mcp.json`, `.github/copilot-instructions.md`, prompts | `chat.tools.autoApprove` (YOLO mode), terminal auto-approve, tasks that run on folder open |
 | OpenAI Codex | `.codex/config.toml`, `~/.codex/config.toml`, `AGENTS.md` | `approval_policy`, `sandbox_mode`, `mcp_servers`, `notify`, model provider `base_url` |
 | Gemini CLI | `.gemini/settings.json`, `GEMINI.md` | servers with `trust: true` |
-| Claude Desktop, Windsurf, Cline | `claude_desktop_config.json`, `mcp_config.json`, `cline_mcp_settings.json`, `.windsurfrules`, `.clinerules` | MCP servers |
+| Windsurf | `.windsurf/hooks.json`, `~/.codeium/windsurf/mcp_config.json` and `hooks.json`, `.windsurfrules`, `.windsurf/rules` | hooks, MCP servers |
+| Kiro | `.kiro/settings/mcp.json`, `.kiro/steering/*.md`, `.kiro/hooks/*.kiro.hook` | `autoApprove` (including `["*"]`) |
+| Amazon Q Developer | `.amazonq/mcp.json`, `~/.aws/amazonq/mcp.json`, `.amazonq/rules/*.md` | MCP servers |
+| JetBrains Junie | `.junie/mcp/mcp.json`, `.junie/AGENTS.md`, `.junie/guidelines.md` | MCP servers |
+| Continue | `.continue/config.yaml`, `.continue/mcpServers/*.yaml`, `.continue/rules` | MCP servers in YAML or JSON |
+| Zed | `.zed/settings.json`, user `settings.json` | `context_servers` |
+| Claude Desktop, Cline | `claude_desktop_config.json`, `cline_mcp_settings.json`, `.clinerules` | MCP servers |
 
 Every MCP server, in any of these formats, is checked for secrets, unpinned or look-alike packages, risky containers, plain HTTP and auto-approval.
 
@@ -36,8 +42,15 @@ Ordinary source code, `README.md` and `node_modules` are skipped: the goal is wh
 # scan the current repository
 npx github:ricotriwahyu/agent-sentinel .
 
-# also scan your own machine: ~/.claude (and installed plugins), Claude Desktop, Cursor, Codex, Gemini CLI, VS Code, Windsurf
+# also scan your own machine: ~/.claude (and installed plugins), Claude Desktop, Cursor, Codex,
+# Gemini CLI, VS Code, Windsurf, Kiro, Amazon Q, Junie, Continue, Zed
 npx github:ricotriwahyu/agent-sentinel --user
+
+# list what is configured: MCP servers, hooks, plugins, skills, instruction files
+npx github:ricotriwahyu/agent-sentinel inventory --user
+
+# or install it once
+npm install -g github:ricotriwahyu/agent-sentinel#v1
 ```
 
 Exit code is `1` when a finding is `high` or worse (change with `--fail-on`), `2` for bad arguments.
@@ -52,6 +65,8 @@ Options
   --baseline <file>    report only findings that are not in the baseline
   --write-baseline <file>  accept the current findings as the baseline
   --list-rules         print all rules
+
+agent-sentinel inventory [paths] [--user] [-f text|json|markdown]
 ```
 
 ### GitHub Action
@@ -69,7 +84,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ricotriwahyu/agent-sentinel@main
+      - uses: ricotriwahyu/agent-sentinel@v1
         id: scan
         with:
           fail-on: high
@@ -79,7 +94,7 @@ jobs:
           sarif_file: ${{ steps.scan.outputs.sarif-file }}
 ```
 
-The action also writes a markdown summary to the job page and annotates the changed lines of the pull request. Pin `@main` to a commit SHA for production use.
+The action writes a markdown summary to the job page (with an inventory of the repo's MCP servers, hooks, plugins and skills; turn it off with `inventory: false`) and annotates the changed lines of the pull request. `@v1` follows the latest 1.x release; pin a commit SHA if you prefer. The action needs no `npm install`: the built `dist/` is part of the repository.
 
 No code scanning (for example a private repo without GitHub Advanced Security)? Skip the upload step: the annotations and summary still show every finding.
 
@@ -93,6 +108,50 @@ agent-sentinel . --baseline .agent-sentinel-baseline.json
 ```
 
 In the action: `with: { baseline: .agent-sentinel-baseline.json }`. A baseline entry matches on rule, file and message, not the line number, so unrelated edits do not resurface old findings.
+
+### Inventory
+
+`agent-sentinel inventory` lists everything the agent files set up, grouped by tool, without judging it: MCP servers (with their command or URL and whether the package is pinned), hooks and helper commands, tasks that run on folder open, plugins and marketplace entries, skills with their `allowed-tools`, and instruction files. Use it to review what a repo or your machine actually runs before you look at findings.
+
+```text
+$ agent-sentinel inventory
+AGENTS.md (Codex, Copilot, Cursor, …)
+  instructions AGENTS.md  AGENTS.md
+               2 lines
+
+Claude Code
+  MCP server   github  .mcp.json
+               stdio: npx -y @modelcontextprotocol/server-github@1.2.3 (pinned)
+  hook         PreToolUse, PostToolUse  .claude/settings.json
+               ./lint.sh
+  instructions CLAUDE.md  CLAUDE.md
+               3 lines
+
+Codex
+  MCP server   docs  .codex/config.toml
+               stdio: uvx docs-mcp (unpinned)
+
+Skills
+  skill        release  skills/release/SKILL.md
+               allowed-tools: Bash(git tag:*)
+
+6 agent files: 2 MCP servers, 1 hook, 1 skill, 2 instruction files
+```
+
+### pre-commit
+
+With [pre-commit](https://pre-commit.com), add this to `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/ricotriwahyu/agent-sentinel
+    rev: v1.2.0
+    hooks:
+      - id: agent-sentinel
+        # args: [--fail-on, medium]
+```
+
+The hook scans the whole repository on every commit (it takes well under a second) and blocks the commit when a finding is `high` or worse.
 
 ### Suppressing findings
 
@@ -185,8 +244,9 @@ They complement each other: use agent-sentinel as a cheap gate in CI and before 
 ## Development
 
 ```bash
-npm install          # also builds dist/
-npm test             # 107 Vitest tests
+npm install
+npm run build        # compile src/ to dist/ (commit dist/ with your change)
+npm test             # 139 Vitest tests
 npm run typecheck
 node dist/cli.js .   # scan this repo
 ```
@@ -200,9 +260,12 @@ src/
   text-rules.ts    AS001–AS006, AS013 on any text
   config-rules.ts  AS007–AS012, AS014–AS017 on MCP, Claude, plugin, Cursor, Codex and VS Code configs
   frontmatter-rules.ts  allowed-tools in skills, commands and subagents
-  toml.ts          small TOML parser for Codex config (no dependencies)
+  toml.ts, yaml.ts small TOML and YAML parsers for Codex and Continue configs (no dependencies)
+  inventory.ts     the inventory subcommand
   scan.ts          ignore config, inline suppressions, baseline, sorting
   report/          text, JSON, SARIF 2.1.0, markdown, GitHub annotations
+dist/              committed build, so git installs and the Action need no build step
+                   (`npm run check-dist` in CI keeps it in sync with src/)
 action.yml         composite GitHub Action
 ```
 
