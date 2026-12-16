@@ -17,18 +17,27 @@ export function classify(rel: string): FileKind | null {
   const name = lower.split('/').pop()!;
   if (/(^|\/)\.claude\/settings(\.local)?\.json$/.test(lower)) return 'claude-settings';
   if (/(^|\/)\.claude-plugin\/(plugin|marketplace)\.json$/.test(lower)) return 'plugin-manifest';
-  if (/(^|\/)\.cursor\/hooks\.json$/.test(lower) || /(^|\/)hooks\/hooks\.json$/.test(lower)) return 'hooks-config';
+  if (/(^|\/)(\.cursor|\.windsurf|\.codeium\/windsurf)\/hooks\.json$/.test(lower) || /(^|\/)hooks\/hooks\.json$/.test(lower)) return 'hooks-config';
   if (/(^|\/)\.codex\/config\.toml$/.test(lower)) return 'codex-config';
   if (/(^|\/)\.vscode\/settings\.json$/.test(lower) || /(^|\/)(code|code - insiders|cursor|windsurf)\/user\/settings\.json$/.test(lower)) return 'vscode-settings';
   if (/(^|\/)\.vscode\/tasks\.json$/.test(lower)) return 'vscode-tasks';
   if (MCP_CONFIG_NAMES.has(name)) return 'mcp-config';
   if (/(^|\/)\.gemini\/settings\.json$/.test(lower) || /(^|\/)\.claude\.json$/.test(lower)) return 'mcp-config';
+  // Zed keeps MCP servers in settings.json under context_servers.
+  if (/(^|\/)(\.zed|\.config\/zed|zed)\/settings\.json$/.test(lower)) return 'mcp-config';
+  // Continue: config.yaml/json and one file per server in .continue/mcpServers.
+  if (/(^|\/)\.continue\/(config\.(ya?ml|json)|mcpservers\/[^/]+\.(ya?ml|json))$/.test(lower)) return 'mcp-config';
   if (name === 'skill.md') return 'skill';
   if (INSTRUCTION_NAMES.has(name)) return 'instructions';
   if (/(^|\/)\.cursor\/rules\/.+\.mdc?$/.test(lower)) return 'instructions';
   if (/(^|\/)\.claude\/(commands|agents)\/.+\.md$/.test(lower)) return 'instructions';
   if (/(^|\/)\.github\/(prompts|instructions|chatmodes)\/.+\.md$/.test(lower)) return 'instructions';
   if (/(^|\/)\.(clinerules|windsurf\/rules)\/.+\.md$/.test(lower)) return 'instructions';
+  // Kiro steering and hooks, Amazon Q rules, Continue rules and prompts, Junie guidelines.
+  if (/(^|\/)\.kiro\/steering\/.+\.md$/.test(lower) || /(^|\/)\.kiro\/hooks\/.+\.kiro\.hook$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.amazonq\/rules\/.+\.md$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.continue\/(rules|prompts)\/.+\.(md|prompt)$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.junie\/guidelines\.md$/.test(lower)) return 'instructions';
   return null;
 }
 
@@ -133,6 +142,15 @@ export function userLocations(home = os.homedir(), env = process.env, platform =
     path.join(home, '.cursor', 'mcp.json'),
     path.join(home, '.cursor', 'hooks.json'),
     path.join(home, '.codeium', 'windsurf', 'mcp_config.json'),
+    path.join(home, '.codeium', 'windsurf', 'hooks.json'),
+    path.join(home, '.kiro', 'settings', 'mcp.json'),
+    path.join(home, '.kiro', 'steering'),
+    path.join(home, '.aws', 'amazonq', 'mcp.json'),
+    path.join(home, '.junie', 'mcp', 'mcp.json'),
+    path.join(home, '.continue', 'config.yaml'),
+    path.join(home, '.continue', 'config.json'),
+    path.join(home, '.continue', 'mcpServers'),
+    platform === 'win32' ? path.join(appData, 'Zed', 'settings.json') : path.join(home, '.config', 'zed', 'settings.json'),
     path.join(home, '.gemini', 'settings.json'),
     path.join(home, '.gemini', 'GEMINI.md'),
     path.join(home, '.codex', 'config.toml'),

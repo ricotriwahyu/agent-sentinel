@@ -1,6 +1,7 @@
 import type { AgentFile, Finding, Severity } from './types.js';
 import { position, snippetAt, scanText } from './text-rules.js';
 import { parseToml } from './toml.js';
+import { parseYaml } from './yaml.js';
 
 /** Parses JSON that may contain comments and trailing commas (VS Code style). */
 export function parseJsonc(text: string): unknown {
@@ -48,16 +49,34 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 /** Finds MCP server definitions in the config shapes used by Claude, Cursor, VS Code, Cline, Windsurf, Gemini CLI, Codex and plugins. */
 export function collectServers(json: unknown): ServerEntry[] {
   const out: ServerEntry[] = [];
+  const add = (name: string, def: Record<string, unknown>) => {
+    const entry = { ...def, name } as ServerEntry & { command?: unknown };
+    // Zed: "command": { "path": "npx", "args": [...], "env": {...} }
+    if (isObject(entry.command)) {
+      const c = entry.command;
+      Object.assign(entry, { command: typeof c.path === 'string' ? c.path : undefined, args: c.args ?? entry.args, env: c.env ?? entry.env });
+    }
+    out.push(entry as ServerEntry);
+  };
   const addAll = (map: unknown, prefix = '') => {
+    // Continue (YAML) uses a list of servers with a name field instead of a map.
+    if (Array.isArray(map)) {
+      map.forEach((def, i) => {
+        if (isObject(def)) add(prefix + String(def.name ?? `#${i + 1}`), def);
+      });
+      return;
+    }
     if (!isObject(map)) return;
     for (const [name, def] of Object.entries(map)) {
-      if (isObject(def)) out.push({ ...(def as object), name: prefix + name } as ServerEntry);
+      if (isObject(def)) add(prefix + name, def);
     }
   };
   if (!isObject(json)) return out;
   addAll(json.mcpServers);
   addAll(json.servers); // VS Code .vscode/mcp.json
   addAll(json.mcp_servers); // Codex config.toml
+  addAll(json.context_servers); // Zed settings.json
+  if (isObject(json.experimental)) addAll(json.experimental.modelContextProtocolServers); // older Continue config.json
   if (isObject(json.mcp)) addAll(json.mcp.servers);
   // ~/.claude.json keeps per-project servers.
   if (isObject(json.projects)) {
@@ -336,8 +355,10 @@ function serverFindings(file: AgentFile, s: ServerEntry): Finding[] {
   for (const key of ['alwaysAllow', 'autoApprove'] as const) {
     const v = s[key];
     if ((Array.isArray(v) && v.length > 0) || v === true) {
-      const list = Array.isArray(v) ? v.join(', ') : 'all tools';
-      out.push(make(file, 'AS011', 'medium', `${label}: ${key} lets these tools run without confirmation: ${list}`, locate(file, key, near)));
+      const everything = v === true || (Array.isArray(v) && v.some((t) => t === '*'));
+      const list = everything ? 'all tools' : (v as unknown[]).join(', ');
+      const severity: Severity = everything && !isUserLevel(file) ? 'high' : 'medium';
+      out.push(make(file, 'AS011', severity, `${label}: ${key} lets ${everything ? 'every tool' : 'these tools'} run without confirmation${everything ? '' : `: ${list}`}`, locate(file, key, near)));
     }
   }
   if (s.trust === true) {
@@ -567,18 +588,28 @@ function vscodeTaskFindings(file: AgentFile, json: Record<string, unknown>): Fin
 
 // ---------------------------------------------------------------------------------------------
 
+const configFormat = (file: AgentFile): 'TOML' | 'YAML' | 'JSON' =>
+  file.kind === 'codex-config' || /\.toml$/i.test(file.display) ? 'TOML' : /\.ya?ml$/i.test(file.display) ? 'YAML' : 'JSON';
+
+/** Parses an agent config file as JSONC, TOML or YAML depending on its kind and extension. Throws on syntax errors. */
+export function parseConfig(file: AgentFile): unknown {
+  const format = configFormat(file);
+  return format === 'TOML' ? parseToml(file.text) : format === 'YAML' ? parseYaml(file.text) : parseJsonc(file.text);
+}
+
 /** Structural rules for agent config files, plus text rules on the raw file. */
 export function scanConfig(file: AgentFile): Finding[] {
   // ~/.claude.json is mostly app state and cached data, not instructions: only hidden Unicode and MCP servers matter there.
   const appState = /(^|\/)\.claude\.json$/.test(file.display);
   // Editor settings and tasks hold unrelated text (snippets, URLs); only hidden Unicode is checked on the raw file.
-  const rawTextAll = !appState && file.kind !== 'vscode-settings' && file.kind !== 'vscode-tasks';
+  const editorSettings = file.kind === 'vscode-settings' || file.kind === 'vscode-tasks' || /(^|\/)(\.zed|zed)\/settings\.json$/i.test(file.display);
+  const rawTextAll = !appState && !editorSettings;
   const findings = scanText({ ...file }).filter((f) => rawTextAll || f.ruleId === 'AS001');
   let json: unknown;
   try {
-    json = file.kind === 'codex-config' ? parseToml(file.text) : parseJsonc(file.text);
+    json = parseConfig(file);
   } catch (error) {
-    findings.push(make(file, 'AS014', 'low', `Could not parse as ${file.kind === 'codex-config' ? 'TOML' : 'JSON'} (${(error as Error).message.split('\n')[0]}); scanned as text only.`, 0));
+    findings.push(make(file, 'AS014', 'low', `Could not parse as ${configFormat(file)} (${(error as Error).message.split('\n')[0]}); scanned as text only.`, 0));
     return findings;
   }
   const structural: Finding[] = [];
