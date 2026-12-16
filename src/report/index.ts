@@ -3,7 +3,7 @@ import type { Severity } from '../types.js';
 import { SEVERITIES } from '../types.js';
 import { RULES, RULE_BY_ID } from '../rules.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 export const HOMEPAGE = 'https://github.com/ricotriwahyu/agent-sentinel';
 
 export function counts(result: ScanResult): Record<Severity, number> {
