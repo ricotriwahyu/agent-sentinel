@@ -1,5 +1,5 @@
 name: agent-sentinel
-description: Offline security scan of AI agent files (MCP configs, Claude Code settings, hooks and plugins, skills, CLAUDE.md, AGENTS.md, Cursor, Codex, Gemini CLI, VS Code).
+description: Offline security scan of AI agent files (MCP configs, Claude Code settings, hooks and plugins, skills, CLAUDE.md, AGENTS.md, Cursor, Codex, Gemini CLI, VS Code, Windsurf, Kiro, Zed, Continue).
 author: Rico Tri Wahyu
 branding:
   icon: shield
@@ -18,6 +18,9 @@ inputs:
   baseline:
     description: Optional baseline file (from --write-baseline); only findings not in it are reported.
     default: ''
+  inventory:
+    description: Also list MCP servers, hooks, plugins and skills in the job summary (true or false).
+    default: 'true'
   sarif-file:
     description: Where to write the SARIF report (upload it with github/codeql-action/upload-sarif).
     default: agent-sentinel.sarif
@@ -33,10 +36,6 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: 22
-    - name: Build agent-sentinel
-      shell: bash
-      working-directory: ${{ github.action_path }}
-      run: npm ci --no-audit --no-fund --silent
     - name: Scan
       shell: bash
       env:
@@ -44,6 +43,7 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         IGNORE: ${{ inputs.ignore }}
         BASELINE: ${{ inputs.baseline }}
+        INVENTORY: ${{ inputs.inventory }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         CLI: ${{ github.action_path }}/dist/cli.js
       run: |
@@ -52,4 +52,5 @@ runs:
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
         node "$CLI" "${args[@]}" --format sarif --output "$SARIF_FILE" --fail-on none
         node "$CLI" "${args[@]}" --format markdown --fail-on none >> "$GITHUB_STEP_SUMMARY"
+        if [ "$INVENTORY" = "true" ]; then node "$CLI" inventory "$SCAN_PATH" --format markdown >> "$GITHUB_STEP_SUMMARY"; fi
         node "$CLI" "${args[@]}" --format github --fail-on "$FAIL_ON"

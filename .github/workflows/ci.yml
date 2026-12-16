@@ -21,10 +21,13 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: dist/ is up to date with src/
+        run: npm run check-dist
       - name: CLI smoke test
         run: |
           node dist/cli.js --version
-          node dist/cli.js --list-rules | grep -q AS001
+          node dist/cli.js --list-rules | grep -q AS017
+          node dist/cli.js inventory . --format json | grep -q '"items"'
 
   action:
     # Runs this repository's own GitHub Action against a throwaway malicious example.
@@ -53,9 +56,7 @@ jobs:
           grep -q '"ruleId": "AS015"' /tmp/demo.sarif
           grep -q '"ruleId": "AS016"' /tmp/demo.sarif
       - name: Accept the findings as a baseline
-        run: |
-          npm ci --silent
-          node dist/cli.js /tmp/demo --write-baseline /tmp/baseline.json
+        run: node dist/cli.js /tmp/demo --write-baseline /tmp/baseline.json
       - name: Run action with the baseline (expected to pass)
         uses: ./
         with:

@@ -1,0 +1,8 @@
+- id: agent-sentinel
+  name: agent-sentinel
+  description: Offline security scan of AI agent files (MCP configs, hooks, plugins, skills, CLAUDE.md, AGENTS.md, Cursor, Codex, VS Code, ...).
+  entry: agent-sentinel
+  language: node
+  pass_filenames: false
+  always_run: true
+  require_serial: true
