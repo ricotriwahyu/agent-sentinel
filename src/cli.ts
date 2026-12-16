@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { scanPaths, loadIgnoreConfig, loadBaseline, makeBaseline } from './scan.js';
+import { scanPaths, loadIgnoreConfig, loadBaseline, makeBaseline, collectFiles } from './scan.js';
+import { inventory, inventoryJson, inventoryMarkdown, inventoryText } from './inventory.js';
 import { RULES } from './rules.js';
 import { SEVERITIES, severityRank, type Severity } from './types.js';
 import * as report from './report/index.js';
@@ -12,7 +13,10 @@ skills, CLAUDE.md / AGENTS.md / Cursor rules and hooks, Codex config.toml, Gemin
 VS Code agent settings and tasks. Never executes or downloads anything.
 
 Usage
-  agent-sentinel [paths...] [options]
+  agent-sentinel [paths...] [options]           scan for security issues
+  agent-sentinel inventory [paths...] [options] list MCP servers, hooks, plugins, skills and
+                                                instruction files without judging them
+                                                (formats: text, json, markdown; exit code 0)
 
 Options
   --user               also scan your user-level configs (~/.claude, Claude Desktop, Cursor,
@@ -39,6 +43,7 @@ Examples
   agent-sentinel . --format sarif -o agent-sentinel.sarif --fail-on none
   agent-sentinel . --write-baseline .agent-sentinel-baseline.json
   agent-sentinel . --baseline .agent-sentinel-baseline.json --format github
+  agent-sentinel inventory --user
 `;
 
 function main(argv: string[]): number {
@@ -74,7 +79,14 @@ function main(argv: string[]): number {
     return 0;
   }
 
+  const isInventory = positionals[0] === 'inventory';
+  if (isInventory) positionals = positionals.slice(1);
+
   const format = values.format!;
+  if (isInventory && !['text', 'json', 'markdown'].includes(format)) {
+    process.stderr.write(`Unknown inventory format "${format}". Use text, json or markdown.\n`);
+    return 2;
+  }
   if (!['text', 'json', 'sarif', 'markdown', 'github'].includes(format)) {
     process.stderr.write(`Unknown format "${format}". Use text, json, sarif, markdown or github.\n`);
     return 2;
@@ -91,6 +103,15 @@ function main(argv: string[]): number {
       process.stderr.write(`Path not found: ${p}\n`);
       return 2;
     }
+  }
+
+  if (isInventory) {
+    const inv = inventory(collectFiles(paths, values.user));
+    const color = !values['no-color'] && !values.output && process.stdout.isTTY && !process.env.NO_COLOR;
+    const out = format === 'json' ? inventoryJson(inv, report.VERSION) : format === 'markdown' ? inventoryMarkdown(inv) : inventoryText(inv, color);
+    if (values.output) fs.writeFileSync(values.output, out + '\n');
+    else process.stdout.write(out + '\n');
+    return 0;
   }
 
   const fileIgnore = paths[0] ? loadIgnoreConfig(paths[0]) : undefined;

@@ -127,9 +127,14 @@ export function loadIgnoreConfig(root: string): IgnoreConfig | undefined {
   return json.ignore ?? undefined;
 }
 
-export function scanPaths(paths: string[], { user = false, ignore, baseline }: { user?: boolean } & ScanOptions = {}): ScanResult {
+/** Every agent file under the given paths, plus user-level configs when user is set. */
+export function collectFiles(paths: string[], user = false): AgentFile[] {
   const files: AgentFile[] = [];
   for (const p of paths) files.push(...discover(p));
   if (user) for (const p of userLocations()) files.push(...discoverUserPath(p));
-  return scanFiles(files, { ignore, baseline });
+  return files;
+}
+
+export function scanPaths(paths: string[], { user = false, ignore, baseline }: { user?: boolean } & ScanOptions = {}): ScanResult {
+  return scanFiles(collectFiles(paths, user), { ignore, baseline });
 }
