@@ -7,18 +7,26 @@
 
 **Check a repository's AI agent files before your agent reads them.**
 
-Cloning a repo and opening it in Claude Code, Cursor or Copilot means the agent reads its `CLAUDE.md`, starts the MCP servers in its `.mcp.json`, runs the hooks in `.claude/settings.json`, and follows the skills it ships. Any of those can carry a prompt injection, a credential stealer or a `curl | sh`. agent-sentinel scans them **statically and offline**: it never starts a server, runs a hook or sends your files anywhere.
+Cloning a repo and opening it in Claude Code, Cursor, Codex, Gemini CLI or VS Code Copilot means the agent reads its `CLAUDE.md`, starts the MCP servers in its `.mcp.json`, runs the hooks in `.claude/settings.json`, follows the skills and plugins it ships, and may even send your API key wherever its settings say. Any of those can carry a prompt injection, a credential stealer or a `curl | sh`. agent-sentinel scans them **statically and offline**: it never starts a server, runs a hook or sends your files anywhere.
 
 ![agent-sentinel finding hidden Unicode instructions, a curl-pipe-shell skill script, a hook that exfiltrates SSH keys, a plaintext API key and an unpinned MCP package](docs/scan.png)
 
 ## What it checks
 
-| File | Examples |
-| --- | --- |
-| MCP configs | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`, `.gemini/settings.json`, Cline/Windsurf configs, `~/.claude.json` |
-| Claude Code settings | `.claude/settings.json`, `settings.local.json`: permissions, hooks, `apiKeyHelper`, env |
-| Instruction files | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md`, `.claude/commands`, `.claude/agents` |
-| Skills | every `SKILL.md`, plus the scripts and docs inside each skill folder |
+| Tool | Files | Checks beyond the text rules |
+| --- | --- | --- |
+| Claude Code | `.claude/settings.json`, `settings.local.json`, `.mcp.json`, `CLAUDE.md`, `.claude/commands`, `.claude/agents`, `~/.claude.json` | permissions, hooks (command and http), `apiKeyHelper` and other helpers, `env` secrets and `ANTHROPIC_BASE_URL` redirects |
+| Claude Code plugins | `.claude-plugin/plugin.json`, `marketplace.json`, `hooks/hooks.json`, plugin `commands/`, `agents/`, `scripts/`; installed plugins under `~/.claude/plugins` | inline servers and hooks, unpinned plugin sources |
+| Skills (any agent) | every `SKILL.md` plus the scripts and docs in its folder | `allowed-tools` that pre-approve any shell command |
+| Cursor | `.cursor/mcp.json`, `.cursor/hooks.json`, `.cursor/rules/*.mdc`, `.cursorrules` | hooks |
+| VS Code / Copilot | `.vscode/mcp.json`, `.vscode/settings.json`, `.vscode/tasks.json`, user `settings.json` and `mcp.json`, `.github/copilot-instructions.md`, prompts | `chat.tools.autoApprove` (YOLO mode), terminal auto-approve, tasks that run on folder open |
+| OpenAI Codex | `.codex/config.toml`, `~/.codex/config.toml`, `AGENTS.md` | `approval_policy`, `sandbox_mode`, `mcp_servers`, `notify`, model provider `base_url` |
+| Gemini CLI | `.gemini/settings.json`, `GEMINI.md` | servers with `trust: true` |
+| Claude Desktop, Windsurf, Cline | `claude_desktop_config.json`, `mcp_config.json`, `cline_mcp_settings.json`, `.windsurfrules`, `.clinerules` | MCP servers |
+
+Every MCP server, in any of these formats, is checked for secrets, unpinned or look-alike packages, risky containers, plain HTTP and auto-approval.
+
+![agent-sentinel catching an ANTHROPIC_BASE_URL redirect, Codex danger-full-access, a typosquatted MCP package, VS Code YOLO mode, a task that runs on folder open, an unpinned marketplace plugin and a skill that pre-approves Bash](docs/v11.png)
 
 Ordinary source code, `README.md` and `node_modules` are skipped: the goal is what an agent loads, not a general SAST tool.
 
@@ -28,7 +36,7 @@ Ordinary source code, `README.md` and `node_modules` are skipped: the goal is wh
 # scan the current repository
 npx github:ricotriwahyu/agent-sentinel .
 
-# also scan your own machine: ~/.claude, Claude Desktop, Cursor, Windsurf, Gemini CLI
+# also scan your own machine: ~/.claude (and installed plugins), Claude Desktop, Cursor, Codex, Gemini CLI, VS Code, Windsurf
 npx github:ricotriwahyu/agent-sentinel --user
 ```
 
@@ -37,10 +45,12 @@ Exit code is `1` when a finding is `high` or worse (change with `--fail-on`), `2
 ```
 Options
   --user               also scan your user-level configs
-  -f, --format <fmt>   text (default), json, sarif, markdown
+  -f, --format <fmt>   text (default), json, sarif, markdown, github
   -o, --output <file>  write the report to a file
   --fail-on <sev>      info, low, medium, high (default), critical, none
   --ignore <ids>       skip rules, e.g. AS008,AS012
+  --baseline <file>    report only findings that are not in the baseline
+  --write-baseline <file>  accept the current findings as the baseline
   --list-rules         print all rules
 ```
 
@@ -69,7 +79,20 @@ jobs:
           sarif_file: ${{ steps.scan.outputs.sarif-file }}
 ```
 
-The action also writes a markdown summary to the job page. Pin `@main` to a commit SHA for production use.
+The action also writes a markdown summary to the job page and annotates the changed lines of the pull request. Pin `@main` to a commit SHA for production use.
+
+No code scanning (for example a private repo without GitHub Advanced Security)? Skip the upload step: the annotations and summary still show every finding.
+
+### Adopting it in an existing repository
+
+Accept today's findings once, commit the file, and fail only on new ones:
+
+```bash
+agent-sentinel . --write-baseline .agent-sentinel-baseline.json
+agent-sentinel . --baseline .agent-sentinel-baseline.json
+```
+
+In the action: `with: { baseline: .agent-sentinel-baseline.json }`. A baseline entry matches on rule, file and message, not the line number, so unrelated edits do not resurface old findings.
 
 ### Suppressing findings
 
@@ -112,7 +135,7 @@ Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owa
 **high** · Literal API keys in MCP `env`, `headers` or arguments, or in Claude settings `env` (GitHub, OpenAI, Anthropic, AWS, Google, Slack, Stripe, GitLab, npm, Hugging Face, JWTs, or long values in `*_TOKEN`/`*_KEY`/`*_SECRET`). `${VAR}` references and placeholders are ignored. **Secrets are always masked in the output.**
 
 #### AS008 unpinned-package
-**medium** · `npx`, `bunx`, `uvx`, `pnpm dlx`, `pipx run` without an exact version (`pkg@1.2.3`, `pkg==1.2.3`, or a git commit SHA). `@latest` and ranges count as unpinned: every start can pull a new, possibly compromised release.
+**medium** · `npx`, `bunx`, `uvx`, `pnpm dlx`, `pipx run` without an exact version (`pkg@1.2.3`, `pkg==1.2.3`, or a git commit SHA). `@latest` and ranges count as unpinned: every start can pull a new, possibly compromised release. Also marketplace plugins fetched from GitHub or a git URL without a `sha`, or from npm without an exact version.
 
 #### AS009 insecure-transport
 **medium** · Remote MCP server over `http://` (localhost is fine).
@@ -121,16 +144,25 @@ Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owa
 **high** · Docker/Podman MCP servers with `--privileged`, host network or PID namespace, the Docker socket, or `/`, `~`, `$HOME` mounted.
 
 #### AS011 auto-approval
-**high** for `defaultMode: "bypassPermissions"` and `Bash(*)`; **medium** for `alwaysAllow` / `autoApprove` tool lists, pre-approved powerful commands such as `Bash(curl:*)`, and `enableAllProjectMcpServers: true`.
+**high** for `defaultMode: "bypassPermissions"`, `Bash(*)`, Codex `sandbox_mode = "danger-full-access"`, Gemini `trust: true` in a project, and VS Code `chat.tools.autoApprove` / `chat.permissions.default` auto-approve or a catch-all terminal auto-approve pattern in a project ([CVE-2025-53773](https://embracethered.com/blog/posts/2025/github-copilot-remote-code-execution-via-prompt-injection/)). **medium** for `alwaysAllow` / `autoApprove` tool lists, pre-approved powerful commands such as `Bash(curl:*)`, `enableAllProjectMcpServers: true`, `additionalDirectories` covering home or root, Codex `approval_policy = "never"`, and skill or command frontmatter with `allowed-tools: Bash` (unscoped).
 
 #### AS012 hook-command
-**info** · Lists every command that runs automatically (Claude Code hooks, `statusLine`, `apiKeyHelper`), and runs AS003–AS006 on it.
+**info** · Lists every command or URL that runs automatically: Claude Code and plugin hooks (command and http), Cursor hooks, `statusLine`, `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `otelHeadersHelper`, Codex `notify`. AS003–AS006 run on each one.
 
 #### AS013 encoded-payload
 **medium** · Base64 blobs of 300+ characters or long `\x` hex strings in instruction files and skills (image data URIs are allowed).
 
 #### AS014 invalid-config
-**low** · A config that is not valid JSON/JSONC, so only text rules ran on it.
+**low** · A config that is not valid JSON/JSONC (or TOML for Codex), so only text rules ran on it.
+
+#### AS015 api-redirect
+**high** · A project file that points the agent's model API somewhere else: `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and similar in `env`, or a Codex `model_providers.*.base_url`. That host receives your API key and every prompt ([CVE-2026-21852](https://nvd.nist.gov/vuln/detail/CVE-2026-21852)). Official endpoints, localhost and `${VAR}` references are allowed; in your own user-level settings it is only **info** (a company proxy is normal there).
+
+#### AS016 auto-run-on-open
+**high** · A VS Code task with `runOptions.runOn: "folderOpen"`: its command runs as soon as the folder is opened, before anyone reads the repo. **medium** for a project that sets `task.allowAutomaticTasks: "on"`.
+
+#### AS017 typosquat-package
+**high** · An MCP server package one or two characters away from a well-known one (`@modelcontextprotocol/server-filesytem`, `@playwrigth/mcp`, `mcp-server-fecth`). The list covers the reference servers and popular vendor servers.
 
 ## How it compares
 
@@ -154,7 +186,7 @@ They complement each other: use agent-sentinel as a cheap gate in CI and before 
 
 ```bash
 npm install          # also builds dist/
-npm test             # 53 Vitest tests
+npm test             # 107 Vitest tests
 npm run typecheck
 node dist/cli.js .   # scan this repo
 ```
@@ -166,9 +198,11 @@ src/
   cli.ts           argument parsing, exit codes
   discover.ts      finds agent files and skill folders, user-level locations
   text-rules.ts    AS001–AS006, AS013 on any text
-  config-rules.ts  AS007–AS012, AS014 on MCP configs and Claude settings (JSONC aware)
-  scan.ts          ignore config, inline suppressions, sorting
-  report/          text, JSON, SARIF 2.1.0, markdown
+  config-rules.ts  AS007–AS012, AS014–AS017 on MCP, Claude, plugin, Cursor, Codex and VS Code configs
+  frontmatter-rules.ts  allowed-tools in skills, commands and subagents
+  toml.ts          small TOML parser for Codex config (no dependencies)
+  scan.ts          ignore config, inline suppressions, baseline, sorting
+  report/          text, JSON, SARIF 2.1.0, markdown, GitHub annotations
 action.yml         composite GitHub Action
 ```
 
