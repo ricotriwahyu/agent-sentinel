@@ -32,7 +32,7 @@ export function snippetAt(text: string, index: number): string {
   const end = line < starts.length ? starts[line] - 1 : text.length;
   // On very long lines, show the part around the match.
   const start = column > 120 ? index - 40 : starts[line - 1];
-  return visible(text.slice(start, Math.min(end, start + 400)).trim()).slice(0, 160);
+  return visible(text.slice(start, Math.min(end, start + 400)).trim(), 160);
 }
 
 /** Makes text from a scanned file safe to print: no terminal escapes, line breaks or invisible characters. */
@@ -40,26 +40,19 @@ export const printable = (s: string): string =>
   visible(s.replace(/[\r\n\t]+/g, ' ')).replace(/[\u0000-\u001f\u007f-\u009f]/g, (ch) => `<U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
 
 /** Makes invisible characters visible as <U+XXXX>; long runs are collapsed to <N hidden chars>. */
-export function visible(s: string): string {
+export function visible(s: string, limit = Infinity): string {
+  if (!HIDDEN.test(s)) return s.slice(0, limit);
   let out = '';
-  const chars = [...s];
-  for (let i = 0; i < chars.length; ) {
-    if (!isHidden(chars[i].codePointAt(0)!)) {
-      out += chars[i++];
-      continue;
-    }
-    let j = i;
-    while (j < chars.length && isHidden(chars[j].codePointAt(0)!)) j++;
-    out +=
-      j - i > 3
-        ? `<${j - i} hidden chars>`
-        : chars
-            .slice(i, j)
-            .map((ch) => `<U+${ch.codePointAt(0)!.toString(16).toUpperCase()}>`)
-            .join('');
-    i = j;
+  let from = 0;
+  // Stops at the limit: a crafted file can have a finding, and so a snippet, on every other character.
+  for (const m of s.matchAll(HIDDEN_RUN)) {
+    out += s.slice(from, m.index);
+    if (out.length >= limit) break;
+    const chars = [...m[0]];
+    out += chars.length > 3 ? `<${chars.length} hidden chars>` : chars.map((ch) => `<U+${ch.codePointAt(0)!.toString(16).toUpperCase()}>`).join('');
+    from = m.index + m[0].length;
   }
-  return out;
+  return (out + s.slice(from)).slice(0, limit);
 }
 
 const isTag = (cp: number) => cp >= 0xe0000 && cp <= 0xe007f;
@@ -68,6 +61,7 @@ const isZeroWidth = (cp: number) => cp === 0x200b || cp === 0x200c || cp === 0x2
 const isHidden = (cp: number) => isTag(cp) || isBidi(cp) || isZeroWidth(cp);
 
 const HIDDEN = /[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
+const HIDDEN_RUN = /[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]+/gu;
 
 const isScript = (f: AgentFile) => f.kind === 'skill-script';
 
