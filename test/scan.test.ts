@@ -91,7 +91,7 @@ describe('scanPaths', () => {
     expect(plain.suppressed).toBe(1);
     const r = scanPaths([root], { ignore: { rules: ['AS008'], paths: ['docs/**'] } });
     expect(r.findings).toHaveLength(0);
-    expect(r.suppressed).toBe(2);
+    expect(r.suppressed).toBe(3); // findings in ignored paths are counted, not silently dropped
   });
 
   test('globToRegExp', () => {

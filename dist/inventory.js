@@ -1,5 +1,7 @@
 import { CONFIG_KINDS } from './types.js';
 import { collectServers, hookCommands, isPinned, packageSpec, parseConfig } from './config-rules.js';
+import { printable } from './text-rules.js';
+import { markdownCell, markdownCode } from './report/index.js';
 const TOOLS = [
     [/(^|\/)\.claude-plugin\/|(^|\/)hooks\/hooks\.json$|(^|\/)\.claude\/plugins\//i, 'Claude Code plugins'],
     [/claude_desktop_config\.json$/i, 'Claude Desktop'],
@@ -63,6 +65,9 @@ export function inventory(files) {
         }
         if (!isObject(json))
             continue;
+        if (/(^|\/)\.gemini\/settings\.json$/i.test(file.display))
+            for (const c of hookCommands(json.hooks))
+                push(file, 'hook', c.where.replace(/^hooks\./, ''), short(c.command ?? `POST ${c.url}`));
         for (const s of collectServers(json)) {
             const args = Array.isArray(s.args) ? s.args.map(String) : [];
             let detail;
@@ -154,16 +159,15 @@ export function inventoryText(inv, color = true) {
             tool = i.tool;
             lines.push('', paint('1', tool));
         }
-        lines.push(`  ${paint('36', LABEL[i.kind].padEnd(12))} ${i.name}  ${paint('2', i.file)}`, `  ${' '.repeat(12)} ${i.detail}`);
+        lines.push(`  ${paint('36', LABEL[i.kind].padEnd(12))} ${printable(i.name)}  ${paint('2', printable(i.file))}`, `  ${' '.repeat(12)} ${printable(i.detail)}`);
     }
     for (const f of inv.unparsed)
-        lines.push('', paint('33', `Could not parse ${f}; run a scan for details.`));
+        lines.push('', paint('33', `Could not parse ${printable(f)}; run a scan for details.`));
     lines.push('', counts(inv));
     return lines.join('\n').replace(/^\n/, '');
 }
 export function inventoryMarkdown(inv) {
-    const esc = (s) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
-    const rows = inv.items.map((i) => `| ${esc(i.tool)} | ${LABEL[i.kind]} | ${esc(i.name)} | \`${esc(i.file)}\` | ${esc(i.detail)} |`);
+    const rows = inv.items.map((i) => `| ${i.tool} | ${LABEL[i.kind]} | ${markdownCell(i.name)} | ${markdownCode(i.file)} | ${markdownCell(i.detail)} |`);
     return `### 🧾 agent-sentinel inventory\n\n${counts(inv)}\n${rows.length ? `\n| Tool | Type | Name | File | Details |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}\n` : ''}`;
 }
 export function inventoryJson(inv, version) {

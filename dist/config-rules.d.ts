@@ -13,6 +13,7 @@ interface ServerEntry {
     autoApprove?: unknown;
     trust?: unknown;
 }
+export declare const isObject: (v: unknown) => v is Record<string, unknown>;
 /** Finds MCP server definitions in the config shapes used by Claude, Cursor, VS Code, Cline, Windsurf, Gemini CLI, Codex and plugins. */
 export declare function collectServers(json: unknown): ServerEntry[];
 /** Returns the package spec an npx/uvx/bunx/pnpm dlx/pipx run command will fetch, if any. */
@@ -41,6 +42,7 @@ interface AutoCommand {
  * and Cursor ({version, hooks: {event: [{command}]}}) shapes.
  */
 export declare function hookCommands(hooks: unknown, prefix?: string): AutoCommand[];
+export declare const HELPER_COMMANDS: string[];
 /** Parses an agent config file as JSONC, TOML or YAML depending on its kind and extension. Throws on syntax errors. */
 export declare function parseConfig(file: AgentFile): unknown;
 /** Structural rules for agent config files, plus text rules on the raw file. */

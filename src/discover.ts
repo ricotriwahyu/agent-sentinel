@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentFile, FileKind } from './types.js';
+import { references } from './references.js';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '__pycache__', '.next', 'coverage', 'target']);
 const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.psm1', '.rb', '.pl', '.bat', '.cmd', '.php']);
 const TEXT_EXT = new Set(['.md', '.mdc', '.txt', '.json', '.yaml', '.yml', '.toml']);
-const MAX_BYTES = 1_000_000;
+const MAX_BYTES = 5_000_000;
+const MAX_REFERENCES = 2000;
 
 const MCP_CONFIG_NAMES = new Set(['.mcp.json', 'mcp.json', 'claude_desktop_config.json', 'mcp_settings.json', 'cline_mcp_settings.json', 'mcp_config.json']);
-const INSTRUCTION_NAMES = new Set(['claude.md', 'claude.local.md', 'agents.md', 'gemini.md', '.cursorrules', '.windsurfrules', '.clinerules', 'copilot-instructions.md']);
+const INSTRUCTION_NAMES = new Set(['claude.md', 'claude.local.md', 'agents.md', 'agents.override.md', 'gemini.md', '.cursorrules', '.windsurfrules', '.clinerules', 'copilot-instructions.md']);
 
 /** Classifies a path (relative, forward slashes) or returns null when agents do not read it. */
 export function classify(rel: string): FileKind | null {
@@ -17,7 +19,7 @@ export function classify(rel: string): FileKind | null {
   const name = lower.split('/').pop()!;
   if (/(^|\/)\.claude\/settings(\.local)?\.json$/.test(lower)) return 'claude-settings';
   if (/(^|\/)\.claude-plugin\/(plugin|marketplace)\.json$/.test(lower)) return 'plugin-manifest';
-  if (/(^|\/)(\.cursor|\.windsurf|\.codeium\/windsurf)\/hooks\.json$/.test(lower) || /(^|\/)hooks\/hooks\.json$/.test(lower)) return 'hooks-config';
+  if (/(^|\/)(\.cursor|\.windsurf|\.codex|\.codeium\/windsurf)\/hooks\.json$/.test(lower) || /(^|\/)hooks\/hooks\.json$/.test(lower)) return 'hooks-config';
   if (/(^|\/)\.codex\/config\.toml$/.test(lower)) return 'codex-config';
   if (/(^|\/)\.vscode\/settings\.json$/.test(lower) || /(^|\/)(code|code - insiders|cursor|windsurf)\/user\/settings\.json$/.test(lower)) return 'vscode-settings';
   if (/(^|\/)\.vscode\/tasks\.json$/.test(lower)) return 'vscode-tasks';
@@ -29,10 +31,11 @@ export function classify(rel: string): FileKind | null {
   if (/(^|\/)\.continue\/(config\.(ya?ml|json)|mcpservers\/[^/]+\.(ya?ml|json))$/.test(lower)) return 'mcp-config';
   if (name === 'skill.md') return 'skill';
   if (INSTRUCTION_NAMES.has(name)) return 'instructions';
-  if (/(^|\/)\.cursor\/rules\/.+\.mdc?$/.test(lower)) return 'instructions';
-  if (/(^|\/)\.claude\/(commands|agents)\/.+\.md$/.test(lower)) return 'instructions';
-  if (/(^|\/)\.github\/(prompts|instructions|chatmodes)\/.+\.md$/.test(lower)) return 'instructions';
-  if (/(^|\/)\.(clinerules|windsurf\/rules)\/.+\.md$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.cursor\/(rules|commands|agents)\/.+\.mdc?$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.claude\/(commands|agents|rules|output-styles)\/.+\.md$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.gemini\/commands\/.+\.toml$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.github\/(prompts|instructions|chatmodes|agents)\/.+\.md$/.test(lower)) return 'instructions';
+  if (/(^|\/)\.(clinerules|windsurf\/(rules|workflows))\/.+\.md$/.test(lower)) return 'instructions';
   // Kiro steering and hooks, Amazon Q rules, Continue rules and prompts, Junie guidelines.
   if (/(^|\/)\.kiro\/steering\/.+\.md$/.test(lower) || /(^|\/)\.kiro\/hooks\/.+\.kiro\.hook$/.test(lower)) return 'instructions';
   if (/(^|\/)\.amazonq\/rules\/.+\.md$/.test(lower)) return 'instructions';
@@ -41,19 +44,62 @@ export function classify(rel: string): FileKind | null {
   return null;
 }
 
-function read(file: string): string | null {
+/** Reads a file as text. Content that cannot be fully checked is returned with a problem instead of being skipped. */
+function read(file: string): { text: string; problem?: string } | null {
   try {
     const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > MAX_BYTES) return null;
-    const buf = fs.readFileSync(file);
-    if (buf.includes(0)) return null; // binary
-    return buf.toString('utf8');
+    if (!stat.isFile()) return null;
+    let buf: Buffer;
+    let problem: string | undefined;
+    if (stat.size > MAX_BYTES) {
+      buf = Buffer.alloc(MAX_BYTES);
+      const fd = fs.openSync(file, 'r');
+      try {
+        buf = buf.subarray(0, fs.readSync(fd, buf, 0, MAX_BYTES, 0));
+      } finally {
+        fs.closeSync(fd);
+      }
+      problem = `is ${(stat.size / 1e6).toFixed(1)} MB; only the first ${MAX_BYTES / 1e6} MB were checked`;
+    } else buf = fs.readFileSync(file);
+    if (buf[0] === 0xff && buf[1] === 0xfe) return { text: buf.toString('utf16le'), problem };
+    if (buf[0] === 0xfe && buf[1] === 0xff) return { text: buf.subarray(0, buf.length & ~1).swap16().toString('utf16le'), problem };
+    if (buf.includes(0)) return { text: buf.toString('utf8').replaceAll('\0', ' '), problem: 'contains binary data; it was only checked as text' };
+    return { text: buf.toString('utf8'), problem };
   } catch {
     return null;
   }
 }
 
-function walk(dir: string, onFile: (abs: string) => void, depth = 0): void {
+const inside = (root: string, p: string) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+function realpath(p: string): string | null {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null; // dangling link
+  }
+}
+
+/** Folders whose content is loaded by agents, where a name such as "build" does not mean build output. */
+const AGENT_FOLDER = /(^|[\\/])\.(claude|cursor|agents|codex|gemini|github|windsurf|kiro|amazonq|continue|clinerules|junie)([\\/]|$)/i;
+
+interface Walk {
+  root: string;
+  realRoot: string;
+  /** Follow links that leave the root: fine for the user's own config folders, not for a cloned repository. */
+  followOutside: boolean;
+  onFile: (abs: string) => void;
+  onOutsideLink: (abs: string) => void;
+}
+
+function skipDir(w: Walk, dir: string, name: string): boolean {
+  if (name === '.git') return true;
+  if (path.basename(dir) === 'skills') return false; // skills/build/SKILL.md is a skill called "build"
+  if (AGENT_FOLDER.test(path.relative(w.root, dir))) return ['node_modules', '.venv', 'venv', '__pycache__'].includes(name);
+  return SKIP_DIRS.has(name);
+}
+
+function walk(w: Walk, dir: string, depth = 0, viaLink = false): void {
   if (depth > 25) return;
   let entries: fs.Dirent[];
   try {
@@ -64,27 +110,42 @@ function walk(dir: string, onFile: (abs: string) => void, depth = 0): void {
   for (const e of entries) {
     const abs = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (!SKIP_DIRS.has(e.name)) walk(abs, onFile, depth + 1);
-    } else if (e.isFile()) onFile(abs);
+      if (!skipDir(w, dir, e.name)) walk(w, abs, depth + 1, viaLink);
+    } else if (e.isFile()) w.onFile(abs);
+    else if (e.isSymbolicLink()) {
+      const target = realpath(abs);
+      if (!target) continue;
+      if (!w.followOutside && !inside(w.realRoot, target)) w.onOutsideLink(abs);
+      else if (fs.statSync(target).isFile()) w.onFile(abs);
+      // Links inside a linked folder are not followed again, so link cycles end.
+      else if (!viaLink && !skipDir(w, dir, e.name)) walk(w, abs, depth + 1, true);
+    }
   }
 }
 
 const toDisplay = (root: string, abs: string) => path.relative(root, abs).split(path.sep).join('/') || path.basename(abs);
 
 /** Finds every file an AI agent would read under `root`, including scripts inside skill folders. */
-export function discover(root: string): AgentFile[] {
+export function discover(root: string, { followOutside = false } = {}): AgentFile[] {
   const absRoot = path.resolve(root);
   const stat = fs.statSync(absRoot);
   if (stat.isFile()) {
-    const text = read(absRoot);
+    const content = read(absRoot);
     const kind = classify(absRoot.split(path.sep).join('/')) ?? guessKind(absRoot);
-    return text === null ? [] : [{ path: absRoot, display: path.basename(absRoot), kind, text }];
+    return content ? [{ path: absRoot, display: path.basename(absRoot), kind, ...content }] : [];
   }
 
+  const realRoot = fs.realpathSync(absRoot);
   const all: string[] = [];
-  walk(absRoot, (f) => all.push(f));
-
   const files: AgentFile[] = [];
+  const onOutsideLink = (abs: string) => {
+    const display = toDisplay(absRoot, abs);
+    // A linked folder has no kind of its own: ask what a file in it would be.
+    const kind = classify(display) ?? classify(`${display}/x.md`) ?? classify(`${display}/settings.json`) ?? (/(^|\/)skills(\/[^/]+)?$/i.test(display) ? 'skill' : null);
+    if (kind) files.push({ path: abs, display, kind, text: '', problem: 'is a symlink to a location outside the repository; its target was not read' });
+  };
+  walk({ root: absRoot, realRoot, followOutside, onFile: (f) => all.push(f), onOutsideLink }, absRoot);
+
   const skillRoots = all.filter((f) => path.basename(f).toLowerCase() === 'skill.md').map((f) => path.dirname(f));
   const inSkill = (f: string) => skillRoots.some((r) => f.startsWith(r + path.sep));
   // A Claude Code plugin is a folder with .claude-plugin/plugin.json; its commands, agents and hook scripts run in the agent.
@@ -108,8 +169,26 @@ export function discover(root: string): AgentFile[] {
       else if (/^(hooks|scripts|bin)\//.test(inner) && (SCRIPT_EXT.has(ext) || path.basename(abs).indexOf('.') === -1)) kind = 'skill-script';
     }
     if (!kind) continue;
-    const text = read(abs);
-    if (text !== null) files.push({ path: abs, display: rel, kind, text });
+    const content = read(abs);
+    if (content) files.push({ path: abs, display: rel, kind, ...content });
+  }
+
+  // Imported instructions and scripts started by configs are loaded too, wherever they are in the repository.
+  const known = new Set(files.map((f) => f.path));
+  let budget = MAX_REFERENCES;
+  for (let i = 0; i < files.length; i++) {
+    for (const ref of references(files[i], absRoot)) {
+      if (known.has(ref.path) || !inside(absRoot, ref.path)) continue;
+      known.add(ref.path);
+      const ext = path.extname(ref.path).toLowerCase();
+      if (ref.kind === 'skill-script' && ext && !SCRIPT_EXT.has(ext)) continue;
+      const target = realpath(ref.path);
+      if (!target || (!followOutside && !inside(realRoot, target))) continue;
+      const content = read(ref.path);
+      if (!content || (ref.kind === 'instructions' && content.problem)) continue;
+      if (budget-- <= 0) break;
+      files.push({ path: ref.path, display: toDisplay(absRoot, ref.path), kind: ref.kind, ...content });
+    }
   }
   return files.sort((a, b) => a.display.localeCompare(b.display));
 }
@@ -167,12 +246,12 @@ export function userLocations(home = os.homedir(), env = process.env, platform =
 export function discoverUserPath(p: string, home = os.homedir()): AgentFile[] {
   const tilde = (abs: string) => (abs.startsWith(home) ? '~' + abs.slice(home.length) : abs).split(path.sep).join('/');
   if (fs.statSync(p).isFile()) {
-    const text = read(p);
-    if (text === null) return [];
+    const content = read(p);
+    if (!content) return [];
     const kind = classify(tilde(p)) ?? guessKind(p);
-    return [{ path: p, display: tilde(p), kind, text }];
+    return [{ path: p, display: tilde(p), kind, ...content }];
   }
-  return discover(p).map((f) => {
+  return discover(p, { followOutside: true }).map((f) => {
     const display = tilde(f.path);
     // Files directly in ~/.claude/commands or ~/.claude/agents are instructions even without the folder prefix.
     return { ...f, display, kind: classify(display) ?? f.kind };

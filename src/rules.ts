@@ -125,6 +125,13 @@ export const RULES: RuleInfo[] = [
     summary: 'MCP server package whose name is one or two characters away from a well-known server, a common way to slip in a malicious look-alike.',
     owasp: 'LLM03: Supply Chain',
   },
+  {
+    id: 'AS018',
+    name: 'unscannable-file',
+    severity: 'high',
+    summary: 'File an agent loads that could not be fully checked: binary content, too large, or a symlink that leaves the repository.',
+    owasp: 'LLM03: Supply Chain',
+  },
 ];
 
 export const RULE_BY_ID = new Map(RULES.map((r) => [r.id, r]));

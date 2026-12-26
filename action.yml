@@ -15,6 +15,9 @@ inputs:
   ignore:
     description: Comma-separated rule IDs to skip, e.g. AS008,AS012.
     default: ''
+  untrusted:
+    description: Disregard the repository's own .agent-sentinel.json and agent-sentinel-ignore comments (true or false). Use it when pull requests come from people you do not trust.
+    default: 'false'
   baseline:
     description: Optional baseline file (from --write-baseline); only findings not in it are reported.
     default: ''
@@ -42,6 +45,7 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         IGNORE: ${{ inputs.ignore }}
+        UNTRUSTED: ${{ inputs.untrusted }}
         BASELINE: ${{ inputs.baseline }}
         INVENTORY: ${{ inputs.inventory }}
         SARIF_FILE: ${{ inputs.sarif-file }}
@@ -49,6 +53,7 @@ runs:
       run: |
         args=("$SCAN_PATH")
         if [ -n "$IGNORE" ]; then args+=(--ignore "$IGNORE"); fi
+        if [ "$UNTRUSTED" = "true" ]; then args+=(--untrusted); fi
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
         node "$CLI" "${args[@]}" --format sarif --output "$SARIF_FILE" --fail-on none
         node "$CLI" "${args[@]}" --format markdown --fail-on none >> "$GITHUB_STEP_SUMMARY"

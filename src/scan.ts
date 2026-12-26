@@ -15,6 +15,8 @@ export interface IgnoreConfig {
 
 export interface ScanOptions {
   ignore?: IgnoreConfig;
+  /** Disregard inline agent-sentinel-ignore comments, which the author of a scanned file controls. */
+  untrusted?: boolean;
   /** Fingerprints of accepted findings (see fingerprint()); matching findings are not reported. */
   baseline?: string[];
 }
@@ -23,6 +25,8 @@ export interface ScanResult {
   files: AgentFile[];
   findings: Finding[];
   suppressed: number;
+  /** How many of the suppressed findings are high or critical. */
+  suppressedSevere?: number;
   /** Findings hidden because they are in the baseline. */
   baselined: number;
 }
@@ -69,8 +73,7 @@ export function globToRegExp(glob: string): RegExp {
 
 const INLINE_IGNORE = /agent-sentinel-ignore(?:[: ]+([A-Z0-9, ]+))?/;
 
-function inlineSuppressed(file: AgentFile, f: Finding): boolean {
-  const lines = file.text.split('\n');
+function inlineSuppressed(lines: string[], f: Finding): boolean {
   for (const n of [f.line - 1, f.line - 2]) {
     const m = lines[n]?.match(INLINE_IGNORE);
     if (!m) continue;
@@ -85,17 +88,24 @@ export function scanFiles(files: AgentFile[], options: ScanOptions = {}): ScanRe
   const ignoredPaths = (options.ignore?.paths ?? []).map(globToRegExp);
   const findings: Finding[] = [];
   let suppressed = 0;
+  let suppressedSevere = 0;
 
   for (const file of files) {
-    if (ignoredPaths.some((re) => re.test(file.display))) continue;
+    const pathIgnored = ignoredPaths.some((re) => re.test(file.display));
+    const lines = !options.untrusted && INLINE_IGNORE.test(file.text) ? file.text.split('\n') : null;
     const raw = CONFIG_KINDS.has(file.kind) ? scanConfig(file) : [...scanText(file), ...scanFrontmatter(file)];
+    if (file.problem) {
+      const severity = file.kind === 'skill-script' || file.display.startsWith('~/') ? 'medium' : 'high';
+      raw.push({ ruleId: 'AS018', severity, message: `This file ${file.problem}. Review it by hand.`, file: file.display, line: 1, column: 1 });
+    }
     const seen = new Set<string>();
     for (const f of raw) {
       const key = `${f.ruleId}:${f.line}:${f.message}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (ignoredRules.has(f.ruleId) || inlineSuppressed(file, f)) {
+      if (pathIgnored || ignoredRules.has(f.ruleId) || (lines && inlineSuppressed(lines, f))) {
         suppressed++;
+        if (severityRank(f.severity) >= severityRank('high')) suppressedSevere++;
         continue;
       }
       findings.push(f);
@@ -116,15 +126,24 @@ export function scanFiles(files: AgentFile[], options: ScanOptions = {}): ScanRe
   });
 
   reported.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || a.file.localeCompare(b.file) || a.line - b.line);
-  return { files, findings: reported, suppressed, baselined };
+  return { files, findings: reported, suppressed, suppressedSevere, baselined };
 }
 
 /** Loads .agent-sentinel.json from the scan root, if present. */
 export function loadIgnoreConfig(root: string): IgnoreConfig | undefined {
   const file = path.join(fs.statSync(root).isDirectory() ? root : path.dirname(root), '.agent-sentinel.json');
   if (!fs.existsSync(file)) return undefined;
-  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return json.ignore ?? undefined;
+  let ignore: IgnoreConfig | undefined;
+  try {
+    ignore = JSON.parse(fs.readFileSync(file, 'utf8'))?.ignore;
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON: ${(error as Error).message}`);
+  }
+  const strings = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((s) => typeof s === 'string'));
+  if (ignore !== undefined && (typeof ignore !== 'object' || ignore === null || !strings(ignore.rules) || !strings(ignore.paths))) {
+    throw new Error(`${file}: "ignore" must look like { "rules": ["AS012"], "paths": ["docs/**"] }`);
+  }
+  return ignore;
 }
 
 /** Every agent file under the given paths, plus user-level configs when user is set. */
@@ -135,6 +154,6 @@ export function collectFiles(paths: string[], user = false): AgentFile[] {
   return files;
 }
 
-export function scanPaths(paths: string[], { user = false, ignore, baseline }: { user?: boolean } & ScanOptions = {}): ScanResult {
-  return scanFiles(collectFiles(paths, user), { ignore, baseline });
+export function scanPaths(paths: string[], { user = false, ...options }: { user?: boolean } & ScanOptions = {}): ScanResult {
+  return scanFiles(collectFiles(paths, user), options);
 }

@@ -5,6 +5,8 @@ export interface IgnoreConfig {
 }
 export interface ScanOptions {
     ignore?: IgnoreConfig;
+    /** Disregard inline agent-sentinel-ignore comments, which the author of a scanned file controls. */
+    untrusted?: boolean;
     /** Fingerprints of accepted findings (see fingerprint()); matching findings are not reported. */
     baseline?: string[];
 }
@@ -12,6 +14,8 @@ export interface ScanResult {
     files: AgentFile[];
     findings: Finding[];
     suppressed: number;
+    /** How many of the suppressed findings are high or critical. */
+    suppressedSevere?: number;
     /** Findings hidden because they are in the baseline. */
     baselined: number;
 }
@@ -36,6 +40,6 @@ export declare function scanFiles(files: AgentFile[], options?: ScanOptions): Sc
 export declare function loadIgnoreConfig(root: string): IgnoreConfig | undefined;
 /** Every agent file under the given paths, plus user-level configs when user is set. */
 export declare function collectFiles(paths: string[], user?: boolean): AgentFile[];
-export declare function scanPaths(paths: string[], { user, ignore, baseline }?: {
+export declare function scanPaths(paths: string[], { user, ...options }?: {
     user?: boolean;
 } & ScanOptions): ScanResult;

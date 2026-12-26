@@ -6,11 +6,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       matrix:
+        os: [ubuntu-latest, windows-latest]
         node-version: [22, 24]
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +33,7 @@ jobs:
       - name: CLI smoke test
         run: |
           node dist/cli.js --version
-          node dist/cli.js --list-rules | grep -q AS017
+          node dist/cli.js --list-rules | grep -q AS018
           node dist/cli.js inventory . --format json | grep -q '"items"'
 
   action:
@@ -55,6 +62,20 @@ jobs:
           grep -q '"ruleId": "AS011"' /tmp/demo.sarif
           grep -q '"ruleId": "AS015"' /tmp/demo.sarif
           grep -q '"ruleId": "AS016"' /tmp/demo.sarif
+      - name: Let the example repo try to silence the scanner
+        run: echo '{"ignore":{"paths":["**"]}}' > /tmp/demo/.agent-sentinel.json
+      - name: Run action with untrusted (expected to fail)
+        id: untrusted
+        continue-on-error: true
+        uses: ./
+        with:
+          path: /tmp/demo
+          untrusted: 'true'
+          sarif-file: /tmp/demo-untrusted.sarif
+      - name: Check the repo could not silence it
+        run: |
+          test "${{ steps.untrusted.outcome }}" = "failure"
+          rm /tmp/demo/.agent-sentinel.json
       - name: Accept the findings as a baseline
         run: node dist/cli.js /tmp/demo --write-baseline /tmp/baseline.json
       - name: Run action with the baseline (expected to pass)
