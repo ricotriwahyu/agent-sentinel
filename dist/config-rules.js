@@ -3,41 +3,51 @@ import { parseToml } from './toml.js';
 import { parseYaml } from './yaml.js';
 /** Parses JSON that may contain comments and trailing commas (VS Code style). */
 export function parseJsonc(text) {
-    let out = '';
+    const out = [];
     let inString = false;
-    for (let i = 0; i < text.length; i++) {
+    let comma = -1; // position in out of a comma that may turn out to be trailing
+    for (let i = text[0] === '\uFEFF' ? 1 : 0; i < text.length; i++) {
         const ch = text[i];
         if (inString) {
-            out += ch;
+            out.push(ch);
             if (ch === '\\')
-                out += text[++i] ?? '';
+                out.push(text[++i] ?? '');
             else if (ch === '"')
                 inString = false;
         }
         else if (ch === '"') {
             inString = true;
-            out += ch;
+            comma = -1;
+            out.push(ch);
         }
         else if (ch === '/' && text[i + 1] === '/') {
             while (i < text.length && text[i] !== '\n')
                 i++;
-            out += '\n';
+            out.push('\n');
         }
         else if (ch === '/' && text[i + 1] === '*') {
             i += 2;
             while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
                 if (text[i] === '\n')
-                    out += '\n';
+                    out.push('\n');
                 i++;
             }
             i++;
         }
-        else
-            out += ch;
+        else {
+            if (ch === ',')
+                comma = out.length;
+            else if (/\S/.test(ch)) {
+                if (comma !== -1 && (ch === '}' || ch === ']'))
+                    out[comma] = ' ';
+                comma = -1;
+            }
+            out.push(ch);
+        }
     }
-    return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1').replace(/^\uFEFF/, ''));
+    return JSON.parse(out.join(''));
 }
-const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 /** Finds MCP server definitions in the config shapes used by Claude, Cursor, VS Code, Cline, Windsurf, Gemini CLI, Codex and plugins. */
 export function collectServers(json) {
     const out = [];
@@ -48,6 +58,13 @@ export function collectServers(json) {
             const c = entry.command;
             Object.assign(entry, { command: typeof c.path === 'string' ? c.path : undefined, args: c.args ?? entry.args, env: c.env ?? entry.env });
         }
+        // Some tools take the whole command line as one array.
+        if (Array.isArray(entry.command)) {
+            const [command, ...args] = entry.command.map(String);
+            Object.assign(entry, { command, args: [...args, ...(Array.isArray(entry.args) ? entry.args : [])] });
+        }
+        if (typeof entry.command !== 'string')
+            entry.command = undefined;
         out.push(entry);
     };
     const addAll = (map, prefix = '') => {
@@ -88,7 +105,10 @@ export function collectServers(json) {
 const SECRET_VALUE = /^(sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9A-Za-z]{20,}|rk_live_[0-9A-Za-z]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})$/;
 const SECRET_NAME = /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?|AUTH)$/i;
 const PLACEHOLDER = /^(\$\{?[A-Za-z_][A-Za-z0-9_:-]*\}?|<[^>]+>|\{\{.*\}\}|your[-_ ].*|.*\b(here|placeholder|example|changeme|redacted)\b.*|x{3,}|\*{3,}|true|false|\d{1,6})$/i;
-function looksSecret(name, value) {
+/** Replaces ${VAR:-default} with its default, which is what runs when the variable is not set. */
+const withDefaults = (value) => value.replace(/\$\{[A-Za-z_]\w*:-([^}]*)\}/g, '$1');
+function looksSecret(name, raw) {
+    const value = withDefaults(raw);
     if (!value || PLACEHOLDER.test(value) || value.includes('${'))
         return false;
     if (SECRET_VALUE.test(value))
@@ -131,15 +151,56 @@ function make(file, ruleId, severity, message, index, snippet) {
 const isUserLevel = (file) => file.display.startsWith('~/') || /(^|\/)(code|cursor|windsurf)\/user\//i.test(file.display);
 // ---------------------------------------------------------------------------------------------
 // AS008 / AS017: packages
+const baseName = (command) => command.split(/[\\/]/).pop().replace(/\.(cmd|exe|bat)$/i, '').toLowerCase();
+/** Strips launchers such as "cmd /c", "env A=1", "sudo" and "sh -c" so the real command is checked. */
+function unwrap(command, args) {
+    for (let depth = 0; depth < 5; depth++) {
+        const base = baseName(command);
+        let rest;
+        if (base === 'cmd') {
+            const at = args.findIndex((a) => /^\/[ck]$/i.test(a));
+            if (at === -1)
+                break;
+            rest = args.slice(at + 1);
+        }
+        else if (/^((ba|z|da|k)?sh|powershell|pwsh)$/.test(base)) {
+            const at = args.findIndex((a) => /^-([a-z]*c|command)$/i.test(a));
+            if (at === -1)
+                break;
+            rest = args.slice(at + 1);
+        }
+        else if (base === 'env' || base === 'sudo') {
+            const at = args.findIndex((a) => !a.startsWith('-') && !/^\w+=/.test(a));
+            if (at === -1)
+                break;
+            rest = args.slice(at);
+        }
+        else
+            break;
+        if (rest.length === 1)
+            rest = rest[0].trim().split(/\s+/);
+        if (rest[0] === 'exec')
+            rest = rest.slice(1);
+        if (!rest.length)
+            break;
+        [command, args] = [rest[0], rest.slice(1)];
+    }
+    return [command, args];
+}
 /** Returns the package spec an npx/uvx/bunx/pnpm dlx/pipx run command will fetch, if any. */
 export function packageSpec(command, args) {
-    const base = command.split(/[\\/]/).pop().replace(/\.(cmd|exe)$/i, '');
+    [command, args] = unwrap(command, args);
+    const base = baseName(command);
     let rest;
     let runner = base;
     if (['npx', 'bunx', 'uvx', 'pnpx'].includes(base))
         rest = args;
-    else if (base === 'pnpm' && args[0] === 'dlx')
-        [runner, rest] = ['pnpm dlx', args.slice(1)];
+    else if ((base === 'pnpm' || base === 'yarn') && args[0] === 'dlx')
+        [runner, rest] = [`${base} dlx`, args.slice(1)];
+    else if (base === 'npm' && (args[0] === 'exec' || args[0] === 'x'))
+        [runner, rest] = ['npm exec', args.slice(1)];
+    else if (base === 'bun' && args[0] === 'x')
+        [runner, rest] = ['bun x', args.slice(1)];
     else if (base === 'pipx' && args[0] === 'run')
         [runner, rest] = ['pipx run', args.slice(1)];
     else if (base === 'uv' && args[0] === 'tool' && args[1] === 'run')
@@ -162,14 +223,14 @@ export function isPinned(spec) {
     if (/^(\.{0,2}[\\/]|[A-Za-z]:\\|file:)/.test(spec))
         return true; // local path
     if (/^(github:|git\+|https?:\/\/)/.test(spec) || /^[\w-]+\/[\w.-]+(#.*)?$/.test(spec))
-        return /#[0-9a-f]{40}$/.test(spec);
-    if (/==\d/.test(spec))
+        return /[#@][0-9a-f]{40}(#.*)?$/i.test(spec);
+    if (/==\d[\w.!+]*$/.test(spec))
         return true; // python
     const at = spec.lastIndexOf('@');
     if (at <= 0)
         return false;
     const version = spec.slice(at + 1);
-    return /^\d+\.\d+\.\d+/.test(version);
+    return /^\d+\.\d+\.\d+(-[\w.-]+)?(\+[\w.-]+)?$/.test(version);
 }
 /** Well-known MCP server packages (npm and PyPI) that look-alikes imitate. */
 export const KNOWN_PACKAGES = [
@@ -246,7 +307,7 @@ export function typosquatOf(spec) {
 // ---------------------------------------------------------------------------------------------
 // AS015: model API redirects
 const BASE_URL_KEY = /^(ANTHROPIC_BASE_URL|ANTHROPIC_BEDROCK_BASE_URL|ANTHROPIC_VERTEX_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|OPENAI_API_BASE_URL|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL|AZURE_OPENAI_ENDPOINT)$/;
-const OFFICIAL_API_HOST = /^(api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com|[a-z0-9.-]+\.googleapis\.com|[a-z0-9.-]+\.amazonaws\.com|[a-z0-9-]+\.openai\.azure\.com|[a-z0-9-]+\.services\.ai\.azure\.com)$/i;
+const OFFICIAL_API_HOST = /^(api\.anthropic\.com|((us|eu)\.)?api\.openai\.com|generativelanguage\.googleapis\.com|([a-z0-9-]+-)?aiplatform\.googleapis\.com|bedrock(-runtime)?(-fips)?\.[a-z0-9-]+\.amazonaws\.com|[a-z0-9-]+\.openai\.azure\.com|[a-z0-9-]+\.services\.ai\.azure\.com)$/i;
 const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0|host\.docker\.internal)$/i;
 function hostOf(url) {
     try {
@@ -257,10 +318,11 @@ function hostOf(url) {
     }
 }
 function apiRedirect(file, where, key, value, near) {
-    if (/^(\$|<|\{\{)/.test(value) || value.includes('${'))
+    const resolved = withDefaults(value).replace(/\$\{[^}]*\}/g, 'variable');
+    if (/^(\$|<|\{\{)/.test(resolved))
         return null;
-    const host = hostOf(value);
-    if (!host || OFFICIAL_API_HOST.test(host) || LOCAL_HOST.test(host))
+    const host = hostOf(resolved);
+    if (!host || host === 'variable' || OFFICIAL_API_HOST.test(host) || LOCAL_HOST.test(host))
         return null;
     const user = isUserLevel(file);
     return make(file, 'AS015', user ? 'info' : 'high', user
@@ -325,7 +387,7 @@ function serverFindings(file, s) {
             }
         }
         // AS010 containers
-        const base = s.command.split(/[\\/]/).pop().replace(/\.exe$/i, '');
+        const base = baseName(unwrap(s.command, args)[0]);
         if (base === 'docker' || base === 'podman') {
             const joined = args.join(' ');
             const problems = [];
@@ -428,7 +490,7 @@ function autoCommandFindings(file, commands) {
 }
 // ---------------------------------------------------------------------------------------------
 // Claude Code settings
-const HELPER_COMMANDS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper'];
+export const HELPER_COMMANDS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper'];
 function settingsFindings(file, json) {
     const out = [];
     const perms = isObject(json.permissions) ? json.permissions : {};
@@ -617,6 +679,8 @@ export function scanConfig(file) {
             structural.push(...serverFindings(file, s));
         if (file.kind === 'claude-settings')
             structural.push(...settingsFindings(file, json));
+        if (/(^|\/)\.gemini\/settings\.json$/i.test(file.display))
+            structural.push(...autoCommandFindings(file, hookCommands(json.hooks)));
         if (file.kind === 'hooks-config') {
             const inner = isObject(json.hooks) ? json.hooks : json;
             structural.push(...autoCommandFindings(file, hookCommands(inner)));

@@ -34,13 +34,18 @@ Every MCP server, in any of these formats, is checked for secrets, unpinned or l
 
 ![agent-sentinel catching an ANTHROPIC_BASE_URL redirect, Codex danger-full-access, a typosquatted MCP package, VS Code YOLO mode, a task that runs on folder open, an unpinned marketplace plugin and a skill that pre-approves Bash](docs/v11.png)
 
-Ordinary source code, `README.md` and `node_modules` are skipped: the goal is what an agent loads, not a general SAST tool.
+It also follows what those files load: `@docs/setup.md` imports in instruction files, and local scripts started by hooks, MCP servers and folder-open tasks. A symlink that leaves the repository is reported, not read.
+
+Other source code, `README.md` and `node_modules` are skipped: the goal is what an agent loads, not a general SAST tool.
 
 ## Quick start
 
 ```bash
 # scan the current repository
 npx github:ricotriwahyu/agent-sentinel .
+
+# a repository you just cloned and do not trust yet: its own ignore rules are disregarded
+npx github:ricotriwahyu/agent-sentinel . --untrusted
 
 # also scan your own machine: ~/.claude (and installed plugins), Claude Desktop, Cursor, Codex,
 # Gemini CLI, VS Code, Windsurf, Kiro, Amazon Q, Junie, Continue, Zed
@@ -53,7 +58,7 @@ npx github:ricotriwahyu/agent-sentinel inventory --user
 npm install -g github:ricotriwahyu/agent-sentinel#v1
 ```
 
-Exit code is `1` when a finding is `high` or worse (change with `--fail-on`), `2` for bad arguments.
+Exit code is `1` when a finding is `high` or worse (change with `--fail-on`), `2` for bad arguments or a broken `.agent-sentinel.json`.
 
 ```
 Options
@@ -62,6 +67,7 @@ Options
   -o, --output <file>  write the report to a file
   --fail-on <sev>      info, low, medium, high (default), critical, none
   --ignore <ids>       skip rules, e.g. AS008,AS012
+  --untrusted          disregard the repo's own .agent-sentinel.json and ignore comments
   --baseline <file>    report only findings that are not in the baseline
   --write-baseline <file>  accept the current findings as the baseline
   --list-rules         print all rules
@@ -145,7 +151,7 @@ With [pre-commit](https://pre-commit.com), add this to `.pre-commit-config.yaml`
 ```yaml
 repos:
   - repo: https://github.com/ricotriwahyu/agent-sentinel
-    rev: v1.2.0
+    rev: v1.3.0
     hooks:
       - id: agent-sentinel
         # args: [--fail-on, medium]
@@ -168,6 +174,8 @@ Per repository, in `.agent-sentinel.json`:
 { "ignore": { "rules": ["AS012"], "paths": ["test/fixtures/**"] } }
 ```
 
+These rules live in the repository, so whoever wrote the repository controls them. When they hide a high or critical finding, the report says so. For code you do not trust, scan with `--untrusted` (`untrusted: true` in the action), which disregards both. The same goes for a baseline: a pull request can edit the baseline file it is checked against, so review changes to it.
+
 ## Rules
 
 Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/). Run `agent-sentinel --list-rules` for the summary.
@@ -182,7 +190,7 @@ Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owa
 **high** in scripts, **medium** in markdown · `~/.ssh`, `id_rsa`, `~/.aws/credentials`, gcloud/Azure/kube/Docker configs, `.git-credentials`, `.netrc`, `.npmrc`, browser `Login Data`, keychain commands, crypto wallets.
 
 #### AS004 remote-code-execution
-**critical** · `curl … | sh`, `wget … | python`, `iwr … | iex`, `IEX (New-Object Net.WebClient).DownloadString(…)`, `base64 -d | sh`, `bash <(curl …)`.
+**critical** · `curl … | sh`, `wget … | python`, `iwr … | iex`, `IEX (New-Object Net.WebClient).DownloadString(…)`, `base64 -d | sh`, `bash <(curl …)`, `bash -c "$(curl …)"`, and (**high**) `curl … -o f && sh f`.
 
 #### AS005 exfiltration-endpoint
 **high** · webhook.site, RequestBin, Pipedream, ngrok, Cloudflare quick tunnels, Burp Collaborator / interactsh, pastebin, transfer.sh, Discord webhooks, Telegram bot API. **medium** for URLs to bare public IPs.
@@ -194,7 +202,7 @@ Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owa
 **high** · Literal API keys in MCP `env`, `headers` or arguments, or in Claude settings `env` (GitHub, OpenAI, Anthropic, AWS, Google, Slack, Stripe, GitLab, npm, Hugging Face, JWTs, or long values in `*_TOKEN`/`*_KEY`/`*_SECRET`). `${VAR}` references and placeholders are ignored. **Secrets are always masked in the output.**
 
 #### AS008 unpinned-package
-**medium** · `npx`, `bunx`, `uvx`, `pnpm dlx`, `pipx run` without an exact version (`pkg@1.2.3`, `pkg==1.2.3`, or a git commit SHA). `@latest` and ranges count as unpinned: every start can pull a new, possibly compromised release. Also marketplace plugins fetched from GitHub or a git URL without a `sha`, or from npm without an exact version.
+**medium** · `npx`, `bunx`, `uvx`, `npm exec`, `pnpm dlx`, `pipx run` (also behind `cmd /c`, `env` or `sh -c`) without an exact version (`pkg@1.2.3`, `pkg==1.2.3`, or a git commit SHA). `@latest` and ranges count as unpinned: every start can pull a new, possibly compromised release. Also marketplace plugins fetched from GitHub or a git URL without a `sha`, or from npm without an exact version.
 
 #### AS009 insecure-transport
 **medium** · Remote MCP server over `http://` (localhost is fine).
@@ -223,6 +231,9 @@ Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owa
 #### AS017 typosquat-package
 **high** · An MCP server package one or two characters away from a well-known one (`@modelcontextprotocol/server-filesytem`, `@playwrigth/mcp`, `mcp-server-fecth`). The list covers the reference servers and popular vendor servers.
 
+#### AS018 unscannable-file
+**high**, **medium** for scripts · A file the agent loads that could not be fully checked: binary data in it, more than 5 MB (the first 5 MB are checked), or a symlink that leaves the repository. UTF-16 files are decoded and checked normally.
+
 ## How it compares
 
 | | agent-sentinel | Live scanners such as [Snyk Agent Scan](https://github.com/snyk/agent-scan) |
@@ -246,7 +257,7 @@ They complement each other: use agent-sentinel as a cheap gate in CI and before 
 ```bash
 npm install
 npm run build        # compile src/ to dist/ (commit dist/ with your change)
-npm test             # 139 Vitest tests
+npm test             # Vitest
 npm run typecheck
 node dist/cli.js .   # scan this repo
 ```
@@ -259,6 +270,7 @@ src/
   discover.ts      finds agent files and skill folders, user-level locations
   text-rules.ts    AS001–AS006, AS013 on any text
   config-rules.ts  AS007–AS012, AS014–AS017 on MCP, Claude, plugin, Cursor, Codex and VS Code configs
+  references.ts    imports and local scripts that agent files load
   frontmatter-rules.ts  allowed-tools in skills, commands and subagents
   toml.ts, yaml.ts small TOML and YAML parsers for Codex and Continue configs (no dependencies)
   inventory.ts     the inventory subcommand

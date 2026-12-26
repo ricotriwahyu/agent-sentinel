@@ -32,6 +32,8 @@ export interface AgentFile {
   display: string;
   kind: FileKind;
   text: string;
+  /** Why the content could not be (fully) checked; reported as AS018. */
+  problem?: string;
 }
 
 export interface Finding {

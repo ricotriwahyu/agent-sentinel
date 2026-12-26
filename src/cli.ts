@@ -26,6 +26,8 @@ Options
   --fail-on <sev>      exit 1 if any finding is at least this severity:
                        ${SEVERITIES.join(', ')}, none (default: high)
   --ignore <ids>       comma-separated rule IDs to skip, e.g. AS008,AS012
+  --untrusted          for repos you do not trust yet: disregard the repo's own .agent-sentinel.json
+                       and agent-sentinel-ignore comments
   --baseline <file>    only report findings that are not in this baseline file
   --write-baseline <file>
                        save the current findings as the accepted baseline and exit 0
@@ -38,7 +40,7 @@ Suppress a single finding with a comment on the same or previous line:
   agent-sentinel-ignore AS008
 
 Examples
-  npx github:ricotriwahyu/agent-sentinel .
+  npx github:ricotriwahyu/agent-sentinel . --untrusted
   npx github:ricotriwahyu/agent-sentinel --user
   agent-sentinel . --format sarif -o agent-sentinel.sarif --fail-on none
   agent-sentinel . --write-baseline .agent-sentinel-baseline.json
@@ -59,6 +61,7 @@ function main(argv: string[]): number {
         output: { type: 'string', short: 'o' },
         'fail-on': { type: 'string', default: 'high' },
         ignore: { type: 'string' },
+        untrusted: { type: 'boolean', default: false },
         baseline: { type: 'string' },
         'write-baseline': { type: 'string' },
         'no-color': { type: 'boolean', default: false },
@@ -114,7 +117,7 @@ function main(argv: string[]): number {
     return 0;
   }
 
-  const fileIgnore = paths[0] ? loadIgnoreConfig(paths[0]) : undefined;
+  const fileIgnore = paths[0] && !values.untrusted ? loadIgnoreConfig(paths[0]) : undefined;
   const cliRules = values.ignore ? values.ignore.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean) : [];
   let baseline: string[] | undefined;
   if (values.baseline && !values['write-baseline']) {
@@ -132,6 +135,7 @@ function main(argv: string[]): number {
 
   const result = scanPaths(paths, {
     user: values.user,
+    untrusted: values.untrusted,
     ignore: { rules: [...(fileIgnore?.rules ?? []), ...cliRules], paths: fileIgnore?.paths ?? [] },
     baseline,
   });
@@ -162,4 +166,9 @@ function main(argv: string[]): number {
   return result.findings.some((f) => severityRank(f.severity) >= threshold) ? 1 : 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  process.stderr.write(`agent-sentinel: ${(error as Error).message}\n`);
+  process.exitCode = 2;
+}

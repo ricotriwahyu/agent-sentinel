@@ -42,8 +42,7 @@ export function globToRegExp(glob) {
     return new RegExp(`^${re}$`);
 }
 const INLINE_IGNORE = /agent-sentinel-ignore(?:[: ]+([A-Z0-9, ]+))?/;
-function inlineSuppressed(file, f) {
-    const lines = file.text.split('\n');
+function inlineSuppressed(lines, f) {
     for (const n of [f.line - 1, f.line - 2]) {
         const m = lines[n]?.match(INLINE_IGNORE);
         if (!m)
@@ -60,18 +59,25 @@ export function scanFiles(files, options = {}) {
     const ignoredPaths = (options.ignore?.paths ?? []).map(globToRegExp);
     const findings = [];
     let suppressed = 0;
+    let suppressedSevere = 0;
     for (const file of files) {
-        if (ignoredPaths.some((re) => re.test(file.display)))
-            continue;
+        const pathIgnored = ignoredPaths.some((re) => re.test(file.display));
+        const lines = !options.untrusted && INLINE_IGNORE.test(file.text) ? file.text.split('\n') : null;
         const raw = CONFIG_KINDS.has(file.kind) ? scanConfig(file) : [...scanText(file), ...scanFrontmatter(file)];
+        if (file.problem) {
+            const severity = file.kind === 'skill-script' || file.display.startsWith('~/') ? 'medium' : 'high';
+            raw.push({ ruleId: 'AS018', severity, message: `This file ${file.problem}. Review it by hand.`, file: file.display, line: 1, column: 1 });
+        }
         const seen = new Set();
         for (const f of raw) {
             const key = `${f.ruleId}:${f.line}:${f.message}`;
             if (seen.has(key))
                 continue;
             seen.add(key);
-            if (ignoredRules.has(f.ruleId) || inlineSuppressed(file, f)) {
+            if (pathIgnored || ignoredRules.has(f.ruleId) || (lines && inlineSuppressed(lines, f))) {
                 suppressed++;
+                if (severityRank(f.severity) >= severityRank('high'))
+                    suppressedSevere++;
                 continue;
             }
             findings.push(f);
@@ -92,15 +98,25 @@ export function scanFiles(files, options = {}) {
         return false;
     });
     reported.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || a.file.localeCompare(b.file) || a.line - b.line);
-    return { files, findings: reported, suppressed, baselined };
+    return { files, findings: reported, suppressed, suppressedSevere, baselined };
 }
 /** Loads .agent-sentinel.json from the scan root, if present. */
 export function loadIgnoreConfig(root) {
     const file = path.join(fs.statSync(root).isDirectory() ? root : path.dirname(root), '.agent-sentinel.json');
     if (!fs.existsSync(file))
         return undefined;
-    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return json.ignore ?? undefined;
+    let ignore;
+    try {
+        ignore = JSON.parse(fs.readFileSync(file, 'utf8'))?.ignore;
+    }
+    catch (error) {
+        throw new Error(`${file} is not valid JSON: ${error.message}`);
+    }
+    const strings = (v) => v === undefined || (Array.isArray(v) && v.every((s) => typeof s === 'string'));
+    if (ignore !== undefined && (typeof ignore !== 'object' || ignore === null || !strings(ignore.rules) || !strings(ignore.paths))) {
+        throw new Error(`${file}: "ignore" must look like { "rules": ["AS012"], "paths": ["docs/**"] }`);
+    }
+    return ignore;
 }
 /** Every agent file under the given paths, plus user-level configs when user is set. */
 export function collectFiles(paths, user = false) {
@@ -112,6 +128,6 @@ export function collectFiles(paths, user = false) {
             files.push(...discoverUserPath(p));
     return files;
 }
-export function scanPaths(paths, { user = false, ignore, baseline } = {}) {
-    return scanFiles(collectFiles(paths, user), { ignore, baseline });
+export function scanPaths(paths, { user = false, ...options } = {}) {
+    return scanFiles(collectFiles(paths, user), options);
 }
