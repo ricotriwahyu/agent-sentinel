@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { references } from './references.js';
@@ -61,7 +62,7 @@ export function classify(rel) {
     return null;
 }
 /** Reads a file as text. Content that cannot be fully checked is returned with a problem instead of being skipped. */
-function read(file) {
+function read(file, hash = false) {
     try {
         const stat = fs.statSync(file);
         if (!stat.isFile())
@@ -81,13 +82,14 @@ function read(file) {
         }
         else
             buf = fs.readFileSync(file);
+        const digest = hash && !problem ? { sha256: createHash('sha256').update(buf).digest('hex') } : {};
         if (buf[0] === 0xff && buf[1] === 0xfe)
-            return { text: buf.toString('utf16le'), problem };
+            return { text: buf.toString('utf16le'), problem, ...digest };
         if (buf[0] === 0xfe && buf[1] === 0xff)
-            return { text: buf.subarray(0, buf.length & ~1).swap16().toString('utf16le'), problem };
+            return { text: buf.subarray(0, buf.length & ~1).swap16().toString('utf16le'), problem, ...digest };
         if (buf.includes(0))
             return { text: buf.toString('utf8').replaceAll('\0', ' '), problem: 'contains binary data; it was only checked as text' };
-        return { text: buf.toString('utf8'), problem };
+        return { text: buf.toString('utf8'), problem, ...digest };
     }
     catch {
         return null;
@@ -147,7 +149,7 @@ function walk(w, dir, depth = 0, viaLink = false) {
 }
 const toDisplay = (root, abs) => path.relative(root, abs).split(path.sep).join('/') || path.basename(abs);
 /** Finds every file an AI agent would read under `root`, including scripts inside skill folders. */
-export function discover(root, { followOutside = false } = {}) {
+export function discover(root, { followOutside = false, hashFiles = false, dependencies = false } = {}) {
     const absRoot = path.resolve(root);
     const stat = fs.statSync(absRoot);
     if (stat.isFile()) {
@@ -158,6 +160,15 @@ export function discover(root, { followOutside = false } = {}) {
     const realRoot = fs.realpathSync(absRoot);
     const all = [];
     const files = [];
+    const npmFiles = new Set(dependencies ? ['package.json', 'package-lock.json'] : []);
+    for (const display of npmFiles) {
+        const file = path.join(absRoot, display);
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!stat)
+            continue;
+        const content = stat.isFile() ? read(file, hashFiles) : null;
+        files.push({ path: file, display, kind: 'npm-metadata', ...(content ?? { text: '', problem: 'is not a readable regular file' }) });
+    }
     const onOutsideLink = (abs) => {
         const display = toDisplay(absRoot, abs);
         // A linked folder has no kind of its own: ask what a file in it would be.
@@ -175,6 +186,8 @@ export function discover(root, { followOutside = false } = {}) {
     const pluginOf = (f) => pluginRoots.find((r) => f.startsWith(r + path.sep));
     for (const abs of all) {
         const rel = toDisplay(absRoot, abs);
+        if (npmFiles.has(rel))
+            continue;
         let kind = classify(rel);
         const ext = path.extname(abs).toLowerCase();
         if (!kind && inSkill(abs)) {
@@ -193,14 +206,18 @@ export function discover(root, { followOutside = false } = {}) {
         }
         if (!kind)
             continue;
-        const content = read(abs);
+        const content = read(abs, hashFiles);
         if (content)
             files.push({ path: abs, display: rel, kind, ...content });
+        else if (hashFiles)
+            files.push({ path: abs, display: rel, kind, text: '', problem: 'could not be read' });
     }
     // Imported instructions and scripts started by configs are loaded too, wherever they are in the repository.
     const known = new Set(files.map((f) => f.path));
     let budget = MAX_REFERENCES;
     for (let i = 0; i < files.length; i++) {
+        if (files[i].kind === 'npm-metadata')
+            continue;
         for (const ref of references(files[i], absRoot)) {
             if (known.has(ref.path) || !inside(absRoot, ref.path))
                 continue;
@@ -211,8 +228,8 @@ export function discover(root, { followOutside = false } = {}) {
             const target = realpath(ref.path);
             if (!target || (!followOutside && !inside(realRoot, target)))
                 continue;
-            const content = read(ref.path);
-            if (!content || (ref.kind === 'instructions' && content.problem))
+            const content = read(ref.path, hashFiles);
+            if (!content || (!hashFiles && ref.kind === 'instructions' && content.problem))
                 continue;
             if (budget-- <= 0)
                 break;

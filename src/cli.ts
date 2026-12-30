@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { scanFiles, scanPaths, loadIgnoreConfig, loadBaseline, makeBaseline, collectFiles } from './scan.js';
 import { inventory, inventoryJson, inventoryMarkdown, inventoryText } from './inventory.js';
-import { RULES, RULE_BY_ID } from './rules.js';
+import { REMEDIATION, RULES, RULE_BY_ID } from './rules.js';
+import { loadIntegrity, writeIntegrity } from './integrity.js';
 import { SEVERITIES, severityRank, type AgentFile, type Severity } from './types.js';
 import * as report from './report/index.js';
 
@@ -21,7 +23,11 @@ Usage
 Options
   --user               also scan your user-level configs (~/.claude, Claude Desktop, Cursor,
                        Codex, Gemini, VS Code, installed Claude Code plugins)
-  -f, --format <fmt>   text (default), json, sarif, markdown, github (Actions annotations)
+  -f, --format <fmt>   text (default), html, json, sarif, markdown, github (Actions annotations)
+  --dependencies       check root package.json and npm package-lock.json (v2/v3)
+  --write-integrity <file>  create a trusted SHA-256 snapshot and still report findings
+  --integrity <file>   compare one directory with a trusted snapshot
+  --advice             include suggested fixes in text output
   -o, --output <file>  write the report to a file instead of stdout
   --fail-on <sev>      exit 1 if any finding is at least this severity:
                        ${SEVERITIES.join(', ')}, none (default: high)
@@ -45,33 +51,13 @@ Examples
   agent-sentinel --demo
   agent-sentinel --explain AS008
   agent-sentinel . --untrusted
+  agent-sentinel . --untrusted --dependencies -f html -o report.html
   agent-sentinel --user
   agent-sentinel . --format sarif -o agent-sentinel.sarif --fail-on none
   agent-sentinel . --write-baseline .agent-sentinel-baseline.json
   agent-sentinel . --baseline .agent-sentinel-baseline.json --format github
   agent-sentinel inventory --user
 `;
-
-const REMEDIATION: Record<string, string> = {
-  AS001: 'Remove invisible Unicode controls and review the decoded text before opening the repository.',
-  AS002: 'Treat the instruction as untrusted content. Remove override language and require explicit user approval.',
-  AS003: 'Delete the secret-file access. Pass only the minimum required data through a reviewed interface.',
-  AS004: 'Pin and review the downloaded artifact first. Do not pipe remote content directly into a shell.',
-  AS005: 'Remove the capture or tunnel endpoint. Use an approved service with explicit data boundaries.',
-  AS006: 'Replace the destructive command with a narrow, user-approved operation and a safe path check.',
-  AS007: 'Revoke any exposed credential. Replace the literal with a reference to a secret manager or environment variable.',
-  AS008: 'Pin the package to a reviewed version (pkg@1.2.3) or a full commit SHA.',
-  AS009: 'Use HTTPS or a local transport. Do not send MCP traffic over plain HTTP.',
-  AS010: 'Remove privileged or host filesystem access. Restrict the container to the smallest required scope.',
-  AS011: 'Remove catch-all auto-approval and require confirmation for shell, network and file operations.',
-  AS012: 'Review the command or URL that runs automatically and document why the trigger is required.',
-  AS013: 'Decode the payload, inspect it as text, and remove it unless its purpose is verified.',
-  AS014: 'Fix the config syntax, then run the scanner again so structured checks are applied.',
-  AS015: 'Remove the unexpected model API redirect. Use the vendor endpoint or a reviewed company proxy.',
-  AS016: 'Remove folder-open execution. Run setup as an explicit, reviewed command instead.',
-  AS017: 'Confirm the package name from its official source and pin the verified package.',
-  AS018: 'Replace the file or symlink with a readable, bounded artifact and inspect it manually.',
-};
 
 const DEMO_FILES: AgentFile[] = [
   {
@@ -118,6 +104,10 @@ function main(argv: string[]): number {
         output: { type: 'string', short: 'o' },
         'fail-on': { type: 'string' },
         demo: { type: 'boolean' },
+        dependencies: { type: 'boolean' },
+        integrity: { type: 'string' },
+        'write-integrity': { type: 'string' },
+        advice: { type: 'boolean' },
         explain: { type: 'string' },
         ignore: { type: 'string' },
         untrusted: { type: 'boolean', default: false },
@@ -136,6 +126,18 @@ function main(argv: string[]): number {
 
   if (values.help) return void process.stdout.write(HELP), 0;
   if (values.version) return void process.stdout.write(`${report.VERSION}\n`), 0;
+  const snapshot = values['write-integrity'];
+  const integrityMode = snapshot !== undefined || values.integrity !== undefined;
+  if ((integrityMode || values.dependencies) && (values.demo || values.user || positionals.length > 1 ||
+      positionals[0] === 'inventory' || values.explain !== undefined || values['list-rules'])) {
+    throw new Error('Integrity and dependency checks require a single repository directory.');
+  }
+  if (integrityMode && ((snapshot !== undefined && values.integrity !== undefined) || values['write-baseline'] !== undefined)) {
+    throw new Error('Choose one of --integrity, --write-integrity or --write-baseline.');
+  }
+  if (integrityMode && values.output && !path.relative(values.output, snapshot ?? values.integrity!)) {
+    throw new Error('Use separate paths for the integrity snapshot and report.');
+  }
   if (values.explain !== undefined) {
     if (values.demo || positionals.length || values.user || values['write-baseline'] !== undefined || values.baseline !== undefined) {
       process.stderr.write('--explain cannot be combined with a scan or inventory.\n');
@@ -161,8 +163,8 @@ function main(argv: string[]): number {
     process.stderr.write(`Unknown inventory format "${format}". Use text, json or markdown.\n`);
     return 2;
   }
-  if (!['text', 'json', 'sarif', 'markdown', 'github'].includes(format)) {
-    process.stderr.write(`Unknown format "${format}". Use text, json, sarif, markdown or github.\n`);
+  if (!['text', 'html', 'json', 'sarif', 'markdown', 'github'].includes(format)) {
+    process.stderr.write(`Unknown format "${format}". Use text, html, json, sarif, markdown or github.\n`);
     return 2;
   }
   const failOn = values['fail-on'] ?? (values.demo ? 'none' : 'high');
@@ -205,11 +207,16 @@ function main(argv: string[]): number {
   }
 
   const options = {
+    dependencies: values.dependencies,
+    integrity: values.integrity === undefined ? undefined : loadIntegrity(values.integrity),
+    hashFiles: snapshot !== undefined,
     untrusted: values.untrusted,
     ignore: { rules: [...(fileIgnore?.rules ?? []), ...cliRules], paths: fileIgnore?.paths ?? [] },
     baseline,
   };
   const result = values.demo ? scanFiles(DEMO_FILES, options) : scanPaths(paths, { ...options, user: values.user });
+
+  if (snapshot !== undefined) writeIntegrity(snapshot, result.files, !!values.dependencies);
 
   if (values['write-baseline']) {
     fs.writeFileSync(values['write-baseline'], JSON.stringify(makeBaseline(result.findings), null, 2) + '\n');
@@ -218,16 +225,8 @@ function main(argv: string[]): number {
   }
 
   const color = !values['no-color'] && !values.output && process.stdout.isTTY && !process.env.NO_COLOR;
-  const out =
-    format === 'json'
-      ? report.json(result)
-      : format === 'sarif'
-        ? report.sarif(result)
-        : format === 'markdown'
-          ? report.markdown(result)
-          : format === 'github'
-            ? report.github(result)
-            : report.text(result, color);
+  const renderers = { html: report.html, json: report.json, sarif: report.sarif, markdown: report.markdown, github: report.github };
+  const out = format === 'text' ? report.text(result, color, values.advice) : renderers[format as keyof typeof renderers](result);
 
   if (values.output) fs.writeFileSync(values.output, out + '\n');
   else process.stdout.write(out + '\n');

@@ -1,7 +1,7 @@
 export declare const SEVERITIES: readonly ["info", "low", "medium", "high", "critical"];
 export type Severity = (typeof SEVERITIES)[number];
 /** What a file is to an AI agent. Decides which rules run on it. */
-export type FileKind = 'mcp-config' | 'claude-settings' | 'instructions' | 'skill' | 'skill-script' | 'hooks-config' | 'plugin-manifest' | 'codex-config' | 'vscode-settings' | 'vscode-tasks';
+export type FileKind = 'npm-metadata' | 'mcp-config' | 'claude-settings' | 'instructions' | 'skill' | 'skill-script' | 'hooks-config' | 'plugin-manifest' | 'codex-config' | 'vscode-settings' | 'vscode-tasks';
 /** Kinds parsed as structured config (JSON or TOML) instead of plain text. */
 export declare const CONFIG_KINDS: ReadonlySet<FileKind>;
 export interface AgentFile {
@@ -13,6 +13,8 @@ export interface AgentFile {
     text: string;
     /** Why the content could not be (fully) checked; reported as AS018. */
     problem?: string;
+    /** Raw bytes, hashed during discovery only for integrity checks. */
+    sha256?: string;
 }
 export interface Finding {
     ruleId: string;

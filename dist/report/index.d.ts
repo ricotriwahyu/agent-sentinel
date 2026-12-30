@@ -1,9 +1,10 @@
 import type { ScanResult } from '../scan.js';
 import type { Severity } from '../types.js';
-export declare const VERSION = "1.3.0";
+export declare const VERSION = "1.4.0";
 export declare const HOMEPAGE = "https://github.com/ricotriwahyu/agent-sentinel";
 export declare function counts(result: ScanResult): Record<Severity, number>;
-export declare function text(result: ScanResult, color?: boolean): string;
+export declare function html(result: ScanResult): string;
+export declare function text(result: ScanResult, color?: boolean, advice?: boolean): string;
 export declare function json(result: ScanResult): string;
 /** SARIF 2.1.0, ready for github/codeql-action/upload-sarif. */
 export declare function sarif(result: ScanResult): string;

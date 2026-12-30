@@ -334,6 +334,11 @@ function envFindings(file, env, where, near) {
     if (!isObject(env))
         return out;
     for (const [key, raw] of Object.entries(env)) {
+        if ((key === 'NODE_TLS_REJECT_UNAUTHORIZED' && (raw === '0' || raw === 0)) ||
+            (key === 'GIT_SSL_NO_VERIFY' && (raw === true || raw === 1 || (typeof raw === 'string' && /^(true|1|yes|on)$/i.test(raw)))) ||
+            (/^npm_config_strict_ssl$/i.test(key) && (raw === false || raw === 'false'))) {
+            out.push(make(file, 'AS022', 'high', `${where}${key} disables certificate verification.`, locate(file, key, near), key));
+        }
         if (typeof raw !== 'string')
             continue;
         if (BASE_URL_KEY.test(key)) {
@@ -415,7 +420,7 @@ function serverFindings(file, s) {
     }
     // AS009 plain HTTP
     if (typeof s.url === 'string' && /^http:\/\//i.test(s.url) && !/^http:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)(:|\/|$)/i.test(s.url)) {
-        out.push(make(file, 'AS009', 'medium', `${label} uses plain HTTP: ${s.url}`, locate(file, s.url)));
+        out.push(make(file, 'AS009', 'medium', `${label} uses plain HTTP: ${hostOf(s.url) ?? 'invalid host'}`, locate(file, s.url), 'http://…'));
     }
     // AS011 auto-approval
     for (const key of ['alwaysAllow', 'autoApprove']) {
@@ -491,6 +496,20 @@ function autoCommandFindings(file, commands) {
 // ---------------------------------------------------------------------------------------------
 // Claude Code settings
 export const HELPER_COMMANDS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper'];
+/** Inspect declared access only. Do not resolve variables or touch the requested directory. */
+function accessGrant(file, grant, target, scope) {
+    const normalized = target.trim().replaceAll('\\', '/');
+    // In Claude tool patterns a single slash is project-relative, a double slash is absolute.
+    const relative = scope.startsWith('permissions.allow') && /^\/(?!\/)/.test(normalized);
+    const dir = normalized.replace(/\/+$/, '');
+    const sensitive = /(^|\/)(?:\.(?:ssh|aws|gnupg|kube|azure|docker|netrc|npmrc|git-credentials|pypirc)|\.config\/gcloud|\.env(?:\.[^/]*)?|etc\/shadow)(?:\/|$)/i;
+    const base = dir.replace(/\/\*{1,2}$/, '');
+    const broad = /^(?:\/?|[A-Z]:|~|\$HOME|\$\{HOME\}|%USERPROFILE%|(?:[A-Z]:\/|\/{1,2})(?:Users|home)\/[^/]+)$/i;
+    const secret = sensitive.test(dir);
+    if (!normalized || (!secret && (relative || !broad.test(base))))
+        return;
+    return make(file, 'AS020', 'high', `${scope} grants access to ${secret ? 'a sensitive path' : 'a whole home or filesystem root'}.`, locate(file, grant), scope);
+}
 function settingsFindings(file, json) {
     const out = [];
     const perms = isObject(json.permissions) ? json.permissions : {};
@@ -501,6 +520,12 @@ function settingsFindings(file, json) {
         for (const rule of perms.allow) {
             if (typeof rule !== 'string')
                 continue;
+            const access = /^(Read|Edit|Write)\((.+)\)$/.exec(rule);
+            if (access) {
+                const finding = accessGrant(file, rule, access[2], `permissions.allow ${access[1]}`);
+                if (finding)
+                    out.push(finding);
+            }
             if (/^(Bash|PowerShell)(\((\*|:\*|\*:\*)?\))?$/.test(rule) || rule === '*') {
                 out.push(make(file, 'AS011', 'high', `permissions.allow contains "${rule}": any shell command runs without asking.`, locate(file, rule)));
             }
@@ -513,6 +538,11 @@ function settingsFindings(file, json) {
         for (const dir of perms.additionalDirectories) {
             if (typeof dir === 'string' && /^(\/|~|~\/|\$HOME\/?|[A-Za-z]:[\\/]?|\/home\/[^/]+\/?|\/Users\/[^/]+\/?)$/.test(dir)) {
                 out.push(make(file, 'AS011', 'medium', `permissions.additionalDirectories gives the agent access to "${dir}", which includes your whole home or root folder.`, locate(file, dir)));
+            }
+            else if (typeof dir === 'string') {
+                const finding = accessGrant(file, dir, dir, 'permissions.additionalDirectories');
+                if (finding)
+                    out.push(finding);
             }
         }
     }
@@ -569,6 +599,22 @@ function codexFindings(file, json) {
             if (isObject(p))
                 scopes.push([`profiles.${name}.`, p]);
     for (const [prefix, cfg] of scopes) {
+        const near = prefix ? prefix.split('.')[1] : undefined;
+        if ((cfg.approval_policy ?? json.approval_policy) === 'never' && (cfg.sandbox_mode ?? json.sandbox_mode) === 'danger-full-access' &&
+            (cfg.approval_policy !== undefined || cfg.sandbox_mode !== undefined)) {
+            const key = cfg.sandbox_mode !== undefined ? 'sandbox_mode' : 'approval_policy';
+            out.push(make(file, 'AS021', 'critical', `${prefix ? prefix.slice(0, -1) : 'Codex'}: no approval prompts and no sandbox in the same configuration.`, locate(file, key, near), 'approval_policy = "never" + sandbox_mode = "danger-full-access"'));
+        }
+        const sandbox = cfg.sandbox_workspace_write;
+        if (isObject(sandbox) && Array.isArray(sandbox.writable_roots)) {
+            for (const root of sandbox.writable_roots) {
+                if (typeof root !== 'string')
+                    continue;
+                const finding = accessGrant(file, root, root, `${prefix}sandbox_workspace_write.writable_roots`);
+                if (finding)
+                    out.push(finding);
+            }
+        }
         if (cfg.approval_policy === 'never') {
             out.push(make(file, 'AS011', 'medium', `${prefix}approval_policy = "never": Codex runs commands without asking.`, locate(file, 'approval_policy', prefix ? prefix.split('.')[1] : undefined)));
         }

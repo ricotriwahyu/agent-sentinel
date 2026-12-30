@@ -1,4 +1,5 @@
 import type { AgentFile, Finding } from './types.js';
+import { type IntegritySnapshot } from './integrity.js';
 export interface IgnoreConfig {
     rules?: string[];
     paths?: string[];
@@ -9,6 +10,9 @@ export interface ScanOptions {
     untrusted?: boolean;
     /** Fingerprints of accepted findings (see fingerprint()); matching findings are not reported. */
     baseline?: string[];
+    dependencies?: boolean;
+    integrity?: IntegritySnapshot;
+    hashFiles?: boolean;
 }
 export interface ScanResult {
     files: AgentFile[];

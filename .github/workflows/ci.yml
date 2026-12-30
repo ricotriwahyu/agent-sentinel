@@ -33,7 +33,7 @@ jobs:
       - name: CLI smoke test
         run: |
           node dist/cli.js --version
-          node dist/cli.js --list-rules | grep -q AS018
+          node dist/cli.js --list-rules | grep -q AS024
           node dist/cli.js inventory . --format json | grep -q '"items"'
 
   action:
@@ -88,3 +88,10 @@ jobs:
         uses: ./
         with:
           path: .
+          dependencies: 'true'
+          html-file: ${{ runner.temp }}/report.html
+      - name: Check offline report and snapshot comparison
+        run: |
+          grep -q '2 npm files' "$RUNNER_TEMP/report.html"
+          node dist/cli.js . --dependencies --write-integrity "$RUNNER_TEMP/trusted.json"
+          node dist/cli.js . --dependencies --integrity "$RUNNER_TEMP/trusted.json"

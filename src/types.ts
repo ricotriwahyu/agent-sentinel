@@ -3,6 +3,7 @@ export type Severity = (typeof SEVERITIES)[number];
 
 /** What a file is to an AI agent. Decides which rules run on it. */
 export type FileKind =
+  | 'npm-metadata' // opt-in root package.json and package-lock.json
   | 'mcp-config' // .mcp.json, claude_desktop_config.json, .cursor/mcp.json, ...
   | 'claude-settings' // .claude/settings.json (permissions, hooks, env)
   | 'instructions' // CLAUDE.md, AGENTS.md, .cursorrules, slash commands, subagents
@@ -34,6 +35,8 @@ export interface AgentFile {
   text: string;
   /** Why the content could not be (fully) checked; reported as AS018. */
   problem?: string;
+  /** Raw bytes, hashed during discovery only for integrity checks. */
+  sha256?: string;
 }
 
 export interface Finding {

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentFile, FileKind } from './types.js';
@@ -45,7 +46,7 @@ export function classify(rel: string): FileKind | null {
 }
 
 /** Reads a file as text. Content that cannot be fully checked is returned with a problem instead of being skipped. */
-function read(file: string): { text: string; problem?: string } | null {
+function read(file: string, hash = false): Pick<AgentFile, 'text' | 'problem' | 'sha256'> | null {
   try {
     const stat = fs.statSync(file);
     if (!stat.isFile()) return null;
@@ -61,10 +62,11 @@ function read(file: string): { text: string; problem?: string } | null {
       }
       problem = `is ${(stat.size / 1e6).toFixed(1)} MB; only the first ${MAX_BYTES / 1e6} MB were checked`;
     } else buf = fs.readFileSync(file);
-    if (buf[0] === 0xff && buf[1] === 0xfe) return { text: buf.toString('utf16le'), problem };
-    if (buf[0] === 0xfe && buf[1] === 0xff) return { text: buf.subarray(0, buf.length & ~1).swap16().toString('utf16le'), problem };
+    const digest = hash && !problem ? { sha256: createHash('sha256').update(buf).digest('hex') } : {};
+    if (buf[0] === 0xff && buf[1] === 0xfe) return { text: buf.toString('utf16le'), problem, ...digest };
+    if (buf[0] === 0xfe && buf[1] === 0xff) return { text: buf.subarray(0, buf.length & ~1).swap16().toString('utf16le'), problem, ...digest };
     if (buf.includes(0)) return { text: buf.toString('utf8').replaceAll('\0', ' '), problem: 'contains binary data; it was only checked as text' };
-    return { text: buf.toString('utf8'), problem };
+    return { text: buf.toString('utf8'), problem, ...digest };
   } catch {
     return null;
   }
@@ -126,7 +128,7 @@ function walk(w: Walk, dir: string, depth = 0, viaLink = false): void {
 const toDisplay = (root: string, abs: string) => path.relative(root, abs).split(path.sep).join('/') || path.basename(abs);
 
 /** Finds every file an AI agent would read under `root`, including scripts inside skill folders. */
-export function discover(root: string, { followOutside = false } = {}): AgentFile[] {
+export function discover(root: string, { followOutside = false, hashFiles = false, dependencies = false } = {}): AgentFile[] {
   const absRoot = path.resolve(root);
   const stat = fs.statSync(absRoot);
   if (stat.isFile()) {
@@ -138,6 +140,14 @@ export function discover(root: string, { followOutside = false } = {}): AgentFil
   const realRoot = fs.realpathSync(absRoot);
   const all: string[] = [];
   const files: AgentFile[] = [];
+  const npmFiles = new Set(dependencies ? ['package.json', 'package-lock.json'] : []);
+  for (const display of npmFiles) {
+    const file = path.join(absRoot, display);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) continue;
+    const content = stat.isFile() ? read(file, hashFiles) : null;
+    files.push({ path: file, display, kind: 'npm-metadata', ...(content ?? { text: '', problem: 'is not a readable regular file' }) });
+  }
   const onOutsideLink = (abs: string) => {
     const display = toDisplay(absRoot, abs);
     // A linked folder has no kind of its own: ask what a file in it would be.
@@ -156,6 +166,7 @@ export function discover(root: string, { followOutside = false } = {}): AgentFil
 
   for (const abs of all) {
     const rel = toDisplay(absRoot, abs);
+    if (npmFiles.has(rel)) continue;
     let kind = classify(rel);
     const ext = path.extname(abs).toLowerCase();
     if (!kind && inSkill(abs)) {
@@ -169,14 +180,16 @@ export function discover(root: string, { followOutside = false } = {}): AgentFil
       else if (/^(hooks|scripts|bin)\//.test(inner) && (SCRIPT_EXT.has(ext) || path.basename(abs).indexOf('.') === -1)) kind = 'skill-script';
     }
     if (!kind) continue;
-    const content = read(abs);
+    const content = read(abs, hashFiles);
     if (content) files.push({ path: abs, display: rel, kind, ...content });
+    else if (hashFiles) files.push({ path: abs, display: rel, kind, text: '', problem: 'could not be read' });
   }
 
   // Imported instructions and scripts started by configs are loaded too, wherever they are in the repository.
   const known = new Set(files.map((f) => f.path));
   let budget = MAX_REFERENCES;
   for (let i = 0; i < files.length; i++) {
+    if (files[i].kind === 'npm-metadata') continue;
     for (const ref of references(files[i], absRoot)) {
       if (known.has(ref.path) || !inside(absRoot, ref.path)) continue;
       known.add(ref.path);
@@ -184,8 +197,8 @@ export function discover(root: string, { followOutside = false } = {}): AgentFil
       if (ref.kind === 'skill-script' && ext && !SCRIPT_EXT.has(ext)) continue;
       const target = realpath(ref.path);
       if (!target || (!followOutside && !inside(realRoot, target))) continue;
-      const content = read(ref.path);
-      if (!content || (ref.kind === 'instructions' && content.problem)) continue;
+      const content = read(ref.path, hashFiles);
+      if (!content || (!hashFiles && ref.kind === 'instructions' && content.problem)) continue;
       if (budget-- <= 0) break;
       files.push({ path: ref.path, display: toDisplay(absRoot, ref.path), kind: ref.kind, ...content });
     }

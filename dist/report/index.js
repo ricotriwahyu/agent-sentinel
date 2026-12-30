@@ -1,7 +1,8 @@
 import { SEVERITIES } from '../types.js';
-import { RULES, RULE_BY_ID } from '../rules.js';
+import { REMEDIATION, RULES, RULE_BY_ID } from '../rules.js';
+import { renderHtml } from './html.js';
 import { printable } from '../text-rules.js';
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 export const HOMEPAGE = 'https://github.com/ricotriwahyu/agent-sentinel';
 export function counts(result) {
     const c = Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
@@ -25,12 +26,25 @@ const COLORS = { critical: '\x1b[1;37;41m', high: '\x1b[31m', medium: '\x1b[33m'
 const RESET = '\x1b[0m';
 const DIM = '\x1b[2m';
 const BOLD = '\x1b[1m';
-export function text(result, color = true) {
+export function html(result) {
+    return renderHtml(result, counts(result), severeWarning(result));
+}
+function fileSummary(result) {
+    const npm = result.files.filter((file) => file.kind === 'npm-metadata').length;
+    const agents = result.files.length - npm;
+    return `${agents} agent file${agents === 1 ? '' : 's'}` + (npm ? ` and ${npm} npm file${npm === 1 ? '' : 's'}` : '');
+}
+export function text(result, color = true, advice = false) {
     const paint = (code, s) => (color ? `${code}${s}${RESET}` : s);
     const lines = [];
     const byFile = new Map();
-    for (const f of result.findings)
-        byFile.set(f.file, [...(byFile.get(f.file) ?? []), f]);
+    for (const f of result.findings) {
+        const group = byFile.get(f.file);
+        if (group)
+            group.push(f);
+        else
+            byFile.set(f.file, [f]);
+    }
     for (const [file, findings] of byFile) {
         lines.push('', paint(BOLD, printable(file)));
         for (const f of findings) {
@@ -39,6 +53,8 @@ export function text(result, color = true) {
             lines.push(`    ${printable(f.message)}`);
             if (f.snippet)
                 lines.push(paint(DIM, `    > ${printable(f.snippet)}`));
+            if (advice && REMEDIATION[f.ruleId])
+                lines.push(`    Fix: ${REMEDIATION[f.ruleId]}`);
         }
     }
     const c = counts(result);
@@ -47,7 +63,7 @@ export function text(result, color = true) {
         .filter((s) => c[s] > 0)
         .map((s) => paint(COLORS[s], `${c[s]} ${s}`))
         .join(', ');
-    lines.push('', `Scanned ${result.files.length} agent file${result.files.length === 1 ? '' : 's'}: ` +
+    lines.push('', `Scanned ${fileSummary(result)}: ` +
         (result.findings.length ? summary : paint('\x1b[32m', 'no findings')) +
         hidden(result, (s) => paint(DIM, s)));
     const warning = severeWarning(result);
@@ -60,7 +76,7 @@ export function json(result) {
         tool: { name: 'agent-sentinel', version: VERSION },
         summary: { files: result.files.length, findings: result.findings.length, suppressed: result.suppressed, suppressedSevere: result.suppressedSevere ?? 0, baselined: result.baselined, bySeverity: counts(result) },
         files: result.files.map((f) => ({ path: f.display, kind: f.kind })),
-        findings: result.findings,
+        findings: result.findings.map((f) => ({ ...f, remediation: REMEDIATION[f.ruleId] })),
     }, null, 2);
 }
 const SARIF_LEVEL = { critical: 'error', high: 'error', medium: 'warning', low: 'note', info: 'note' };
@@ -83,7 +99,7 @@ export function sarif(result) {
                             shortDescription: { text: r.summary.split('. ')[0].replace(/\.$/, '') },
                             fullDescription: { text: r.summary },
                             helpUri: `${HOMEPAGE}#${r.id.toLowerCase()}-${r.name}`,
-                            help: { text: `${r.summary} (${r.owasp})` },
+                            help: { text: `${r.summary} (${r.owasp})\n\nFix: ${REMEDIATION[r.id]}` },
                             defaultConfiguration: { level: SARIF_LEVEL[r.severity] },
                             properties: { tags: ['security', 'ai-agent', r.owasp], 'security-severity': SECURITY_SEVERITY[r.severity] },
                         })),
@@ -125,7 +141,7 @@ export function github(result) {
         .filter((s) => c[s])
         .map((s) => `${c[s]} ${s}`)
         .join(', ');
-    lines.push(`agent-sentinel: scanned ${result.files.length} agent files, ${result.findings.length ? summary : 'no findings'}${hidden(result, (s) => s)}`);
+    lines.push(`agent-sentinel: scanned ${fileSummary(result)}, ${result.findings.length ? summary : 'no findings'}${hidden(result, (s) => s)}`);
     const warning = severeWarning(result);
     if (warning)
         lines.push(`::warning title=agent-sentinel::${escData(warning)}`);
@@ -139,7 +155,7 @@ const ICON = { critical: '🟥', high: '🟧', medium: '🟨', low: '🟦', info
 /** GitHub-flavoured markdown, e.g. for $GITHUB_STEP_SUMMARY or a PR comment. */
 export function markdown(result) {
     const c = counts(result);
-    const head = `### 🛡️ agent-sentinel\n\nScanned **${result.files.length}** agent files: ${result.findings.length
+    const head = `### 🛡️ agent-sentinel\n\nScanned **${fileSummary(result)}**: ${result.findings.length
         ? SEVERITIES.slice()
             .reverse()
             .filter((s) => c[s])
@@ -148,6 +164,6 @@ export function markdown(result) {
         : '✅ no findings'}${hidden(result, (s) => s)}\n${severeWarning(result) ? `\n> ⚠️ ${severeWarning(result)}\n` : ''}`;
     if (!result.findings.length)
         return head;
-    const rows = result.findings.map((f) => `| ${ICON[f.severity]} ${f.severity} | ${f.ruleId} | ${markdownCode(`${f.file}:${f.line}`)} | ${markdownCell(f.message)} |`);
+    const rows = result.findings.map((f) => `| ${ICON[f.severity]} ${f.severity} | ${f.ruleId} | ${markdownCode(`${f.file}:${f.line}`)} | ${markdownCell(f.message)}<br>**Fix:** ${markdownCell(REMEDIATION[f.ruleId] ?? 'Review manually.')} |`);
     return `${head}\n| Severity | Rule | Location | Finding |\n| --- | --- | --- | --- |\n${rows.join('\n')}\n`;
 }
