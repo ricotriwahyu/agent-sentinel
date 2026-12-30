@@ -11,10 +11,10 @@ A pull request can change what your coding agent is told to do, which MCP server
 
 ## Quick start
 
-Install with Node.js 20+, npm and Git:
+Install the latest build from `main` with Node.js 20+ and npm:
 
 ```bash
-npm install -g github:ricotriwahyu/agent-sentinel
+npm install -g https://github.com/ricotriwahyu/agent-sentinel/archive/main.tar.gz
 ```
 
 Try the scanner on three built-in examples. The demo runs in memory and skips your files and settings.
@@ -31,7 +31,13 @@ To scan a fresh clone, run this from its root **before opening it in your editor
 agent-sentinel . --untrusted
 ```
 
-Without a global install: `npx github:ricotriwahyu/agent-sentinel . --untrusted`.
+For a one-off scan without a global install:
+
+```bash
+npx --package=https://github.com/ricotriwahyu/agent-sentinel/archive/main.tar.gz agent-sentinel . --untrusted
+```
+
+For a reproducible install, replace `main` in the archive URL with a reviewed commit SHA.
 
 ## Example findings
 

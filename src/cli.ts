@@ -44,8 +44,8 @@ Suppress a single finding with a comment on the same or previous line:
 Examples
   agent-sentinel --demo
   agent-sentinel --explain AS008
-  npx github:ricotriwahyu/agent-sentinel . --untrusted
-  npx github:ricotriwahyu/agent-sentinel --user
+  agent-sentinel . --untrusted
+  agent-sentinel --user
   agent-sentinel . --format sarif -o agent-sentinel.sarif --fail-on none
   agent-sentinel . --write-baseline .agent-sentinel-baseline.json
   agent-sentinel . --baseline .agent-sentinel-baseline.json --format github
