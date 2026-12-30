@@ -24,11 +24,23 @@ inputs:
   inventory:
     description: Also list MCP servers, hooks, plugins and skills in the job summary (true or false).
     default: 'true'
+  dependencies:
+    description: Check root npm dependencies and package-lock.json v2/v3 (true or false).
+    default: 'false'
+  integrity:
+    description: Trusted SHA-256 snapshot from outside the pull request, if available.
+    default: ''
+  html-file:
+    description: Optional path for an offline HTML report.
+    default: ''
   sarif-file:
     description: Where to write the SARIF report (upload it with github/codeql-action/upload-sarif).
     default: agent-sentinel.sarif
 
 outputs:
+  html-file:
+    description: HTML report path when requested.
+    value: ${{ inputs.html-file }}
   sarif-file:
     description: Path of the SARIF report.
     value: ${{ inputs.sarif-file }}
@@ -48,6 +60,9 @@ runs:
         UNTRUSTED: ${{ inputs.untrusted }}
         BASELINE: ${{ inputs.baseline }}
         INVENTORY: ${{ inputs.inventory }}
+        DEPENDENCIES: ${{ inputs.dependencies }}
+        INTEGRITY: ${{ inputs.integrity }}
+        HTML_FILE: ${{ inputs.html-file }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         CLI: ${{ github.action_path }}/dist/cli.js
       run: |
@@ -55,7 +70,10 @@ runs:
         if [ -n "$IGNORE" ]; then args+=(--ignore "$IGNORE"); fi
         if [ "$UNTRUSTED" = "true" ]; then args+=(--untrusted); fi
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        if [ "$DEPENDENCIES" = "true" ]; then args+=(--dependencies); fi
+        if [ -n "$INTEGRITY" ]; then args+=(--integrity "$INTEGRITY"); fi
         node "$CLI" "${args[@]}" --format sarif --output "$SARIF_FILE" --fail-on none
+        if [ -n "$HTML_FILE" ]; then node "$CLI" "${args[@]}" --format html --output "$HTML_FILE" --fail-on none; fi
         node "$CLI" "${args[@]}" --format markdown --fail-on none >> "$GITHUB_STEP_SUMMARY"
         if [ "$INVENTORY" = "true" ]; then node "$CLI" inventory "$SCAN_PATH" --format markdown >> "$GITHUB_STEP_SUMMARY"; fi
         node "$CLI" "${args[@]}" --format github --fail-on "$FAIL_ON"

@@ -6,6 +6,8 @@ import { scanText } from './text-rules.js';
 import { scanConfig } from './config-rules.js';
 import { scanFrontmatter } from './frontmatter-rules.js';
 import { discover, discoverUserPath, userLocations } from './discover.js';
+import { integrityFindings } from './integrity.js';
+import { dependencyFindings } from './dependencies.js';
 /** Stable ID for a finding that survives unrelated edits: rule + file + message, without line numbers. */
 export function fingerprint(f) {
     return crypto.createHash('sha256').update(`${f.ruleId}\0${f.file}\0${f.message}`).digest('hex').slice(0, 16);
@@ -60,10 +62,12 @@ export function scanFiles(files, options = {}) {
     const findings = [];
     let suppressed = 0;
     let suppressedSevere = 0;
+    const npm = options.dependencies ? dependencyFindings(files) : [];
     for (const file of files) {
         const pathIgnored = ignoredPaths.some((re) => re.test(file.display));
-        const lines = !options.untrusted && INLINE_IGNORE.test(file.text) ? file.text.split('\n') : null;
-        const raw = CONFIG_KINDS.has(file.kind) ? scanConfig(file) : [...scanText(file), ...scanFrontmatter(file)];
+        const lines = file.kind !== 'npm-metadata' && !options.untrusted && INLINE_IGNORE.test(file.text) ? file.text.split('\n') : null;
+        const raw = file.kind === 'npm-metadata' ? npm.filter((f) => f.file === file.display)
+            : CONFIG_KINDS.has(file.kind) ? scanConfig(file) : [...scanText(file), ...scanFrontmatter(file)];
         if (file.problem) {
             const severity = file.kind === 'skill-script' || file.display.startsWith('~/') ? 'medium' : 'high';
             raw.push({ ruleId: 'AS018', severity, message: `This file ${file.problem}. Review it by hand.`, file: file.display, line: 1, column: 1 });
@@ -97,6 +101,9 @@ export function scanFiles(files, options = {}) {
         baselined++;
         return false;
     });
+    // A repository cannot opt out of comparison with an external trust anchor.
+    if (options.integrity)
+        reported.push(...integrityFindings(files, options.integrity));
     reported.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || a.file.localeCompare(b.file) || a.line - b.line);
     return { files, findings: reported, suppressed, suppressedSevere, baselined };
 }
@@ -129,5 +136,13 @@ export function collectFiles(paths, user = false) {
     return files;
 }
 export function scanPaths(paths, { user = false, ...options } = {}) {
-    return scanFiles(collectFiles(paths, user), options);
+    const hashFiles = !!(options.hashFiles || options.integrity);
+    if (!hashFiles && !options.dependencies)
+        return scanFiles(collectFiles(paths, user), options);
+    if (user || paths.length !== 1 || !fs.statSync(paths[0]).isDirectory())
+        throw new Error('Expected one repository directory.');
+    if (options.integrity && options.integrity.dependencies !== !!options.dependencies) {
+        throw new Error('Use the same --dependencies setting as the trusted snapshot.');
+    }
+    return scanFiles(discover(paths[0], { hashFiles, dependencies: options.dependencies }), options);
 }

@@ -73,7 +73,7 @@ Scanned 3 agent files: 1 critical, 1 high, 1 medium
 
 </details>
 
-[CLI options](#cli-usage) · [GitHub Action](#github-action) · [All 18 rules](#rules) · [Limitations](#limitations)
+[CLI options](#cli-usage) · [Integrity and dependencies](#integrity-and-dependency-checks) · [GitHub Action](#github-action) · [All 24 rules](#rules) · [Limitations](#limitations)
 
 ## What it checks
 
@@ -135,7 +135,7 @@ Options
   --demo               scan three built-in examples in memory
   --explain <rule>     print a rule description and suggested fix
   --user               also scan your user-level configs
-  -f, --format <fmt>   text (default), json, sarif, markdown, github
+  -f, --format <fmt>   text (default), html, json, sarif, markdown, github
   -o, --output <file>  write the report to a file
   --fail-on <sev>      info, low, medium, high (default), critical, none
   --ignore <ids>       skip rules, e.g. AS008,AS012
@@ -143,9 +143,38 @@ Options
   --baseline <file>    report only findings that are not in the baseline
   --write-baseline <file>  accept the current findings as the baseline
   --list-rules         print all rules
+  --dependencies       check package.json against package-lock.json (npm v2/v3)
+  --write-integrity <file>  save SHA-256 hashes of scanned files as a trusted snapshot
+  --integrity <file>   report files changed since a trusted snapshot
+  --advice             include suggested remediation in text output
 
 agent-sentinel inventory [paths] [--user] [-f text|json|markdown]
 ```
+
+### Offline HTML report
+
+```bash
+agent-sentinel --demo -f html -o demo.html
+agent-sentinel . --untrusted --advice
+```
+
+Open `demo.html` locally. The report groups findings by severity and shows a suggested fix for each one. It embeds no scripts, remote assets or source snippets. JSON, Markdown and SARIF rule help include advice automatically. `--advice` adds it to terminal output. Suggestions never edit the scanned files.
+
+### Integrity and dependency checks
+
+Create a snapshot from a reviewed checkout. Keep it **outside the repository**, where a pull request cannot replace it. It stores relative paths, SHA-256 hashes of the original bytes and scope metadata, without file contents. Use the same checkout line endings and `--dependencies` setting on both runs.
+
+```bash
+# create the snapshot after a human review
+agent-sentinel . --untrusted --dependencies --write-integrity ../trusted-agent-files.json
+
+# fail when a scanned file is added, removed or changed
+agent-sentinel . --untrusted --dependencies --integrity ../trusted-agent-files.json -f html -o agent-sentinel.html
+```
+
+Snapshot creation refuses to overwrite files or accept a partial file. Review the scan results before trusting a new snapshot: writing it preserves the usual exit threshold. Integrity differences cannot be hidden by suppressions or a findings baseline. Both modes require one directory; omit `--dependencies` for projects that do not use npm.
+
+`--dependencies` compares root `dependencies`, `devDependencies` and `optionalDependencies` with npm `package-lock.json` v2/v3. It checks exact pins, package entries, plain HTTP and integrity metadata. It does not resolve version ranges, install packages, verify archive bytes, audit workspaces independently or query a CVE database.
 
 ### GitHub Action
 
@@ -176,6 +205,8 @@ jobs:
 The action writes a markdown summary to the job page (with an inventory of the repo's MCP servers, hooks, plugins and skills; turn it off with `inventory: false`) and annotates the changed lines of the pull request. `@v1` follows the latest 1.x release; pin a commit SHA if you prefer. The action needs no `npm install`: the built `dist/` is part of the repository.
 
 No code scanning (for example a private repo without GitHub Advanced Security)? Skip the upload step: the annotations and summary still show every finding.
+
+On a revision containing AS019–AS024, set `dependencies: 'true'` to check npm metadata and `html-file: ${{ runner.temp }}/agent-report.html` to also write an offline report. The `html-file` output gives its path. For integrity checks, pass `integrity` pointing to a trusted snapshot provided independently of the pull request.
 
 ### Adopting it in an existing repository
 
@@ -307,6 +338,24 @@ Each rule maps to the [OWASP Top 10 for LLM Applications 2025](https://genai.owa
 #### AS018 unscannable-file
 **high**, **medium** for scripts · A file the agent loads that could not be fully checked: binary data in it, more than 5 MB (the first 5 MB are checked), or a symlink that leaves the repository. UTF-16 files are decoded and checked normally.
 
+#### AS019 integrity-drift
+**high** · A scanned file was added, changed, removed or could not be verified against a trusted SHA-256 snapshot.
+
+#### AS020 sensitive-access-grant
+**high** · Claude Code `Read`, `Edit`, `Write` grants, sensitive `additionalDirectories` or Codex `writable_roots` cover credentials or broad paths. Checks declared paths, not OS permissions or effective policy.
+
+#### AS021 unsandboxed-auto-approval
+**critical** · Codex combines `approval_policy = "never"` with `sandbox_mode = "danger-full-access"` in one configuration or profile. If active, this removes both prompts and the sandbox. Separate profiles are evaluated independently.
+
+#### AS022 tls-verification-disabled
+**high** · `NODE_TLS_REJECT_UNAUTHORIZED=0`, `GIT_SSL_NO_VERIFY=true`, or npm strict SSL disabled in a scanned agent environment.
+
+#### AS023 npm-lock-drift
+**high** · Root npm dependency declarations do not match `package-lock.json`, a lockfile package entry is missing, or the lockfile is not npm v2/v3.
+
+#### AS024 npm-artifact-risk
+**high** · An npm package resolves over plain HTTP or lacks valid SHA-256, SHA-384 or SHA-512 integrity metadata for a remote archive.
+
 ## How it compares
 
 | | agent-sentinel | Live scanners such as [Snyk Agent Scan](https://github.com/snyk/agent-scan) |
@@ -344,13 +393,15 @@ src/
   cli.ts           argument parsing, exit codes
   discover.ts      finds agent files and skill folders, user-level locations
   text-rules.ts    AS001–AS006, AS013 on any text
-  config-rules.ts  AS007–AS012, AS014–AS017 on MCP, Claude, plugin, Cursor, Codex and VS Code configs
+  config-rules.ts  AS007–AS012, AS014–AS017 and AS020–AS022 on agent configs
+  dependencies.ts  offline package.json and package-lock.json consistency checks (AS023–AS024)
+  integrity.ts     SHA-256 trusted snapshot checks (AS019)
   references.ts    imports and local scripts that agent files load
   frontmatter-rules.ts  allowed-tools in skills, commands and subagents
   toml.ts, yaml.ts small TOML and YAML parsers for Codex and Continue configs (no dependencies)
   inventory.ts     the inventory subcommand
   scan.ts          ignore config, inline suppressions, baseline, sorting
-  report/          text, JSON, SARIF 2.1.0, markdown, GitHub annotations
+  report/          text, HTML, JSON, SARIF 2.1.0, markdown, GitHub annotations
 dist/              committed build, so git installs and the Action need no build step
                    (`npm run check-dist` in CI keeps it in sync with src/)
 action.yml         composite GitHub Action
